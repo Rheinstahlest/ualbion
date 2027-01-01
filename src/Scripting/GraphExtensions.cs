@@ -225,7 +225,7 @@ public static class GraphExtensions
         ArgumentNullException.ThrowIfNull(graph);
 
         // TODO: Use more efficient Lengauer-Tarjan algorithm if required
-        if (graph.Parents(entry).Any())
+        if (graph.Parents(entry).Count > 0)
             throw new ControlFlowGraphException("Tried to obtain dominator tree of graph, but the entry was not parentless.", graph);
 
         var dominators = new List<int>[graph.NodeCount];
