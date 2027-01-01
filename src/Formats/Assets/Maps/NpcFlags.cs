@@ -7,7 +7,7 @@ public enum NpcFlags : byte
 {
     None = 0,
     Locked = 0x1,
-    Unk2 = 0x2,
+    TriggersZones = 0x2, // Sets off events of type "Npc" (e.g. opens doors)
     Unk4 = 0x4, // Motion related?
     Unk8 = 0x8,
     Unk10 = 0x10,

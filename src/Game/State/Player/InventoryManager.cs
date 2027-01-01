@@ -1,3 +1,4 @@
+using UAlbion.Game.Entities.Map2D;
 using System;
 using System.Linq;
 using System.Numerics;
@@ -37,6 +38,7 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         _getItem = getItem ?? throw new ArgumentNullException(nameof(getItem));
 
         On<InventoryReturnItemInHandEvent>(_ => ReturnItemInHand());
+        On<InventoryStowItemInHandEvent>(_ => StowItemInHand());
         On<InventoryDestroyItemInHandEvent>(_ =>
         {
             if (_hand.Amount > 0)
@@ -46,8 +48,8 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         OnAsync<InventorySwapEvent>(OnSlotEvent);
         OnAsync<InventoryPickupEvent>(OnSlotEvent);
         On<InventoryGiveItemEvent>(OnGiveItem);
-        On<InventorySellEvent>(OnBuyFromMerchant);
-        On<InventorySellToMerchantEvent>(OnSellToMerchant);
+        OnAsync<InventorySellEvent>(OnBuyFromMerchant);
+        OnAsync<InventorySellToMerchantEvent>(OnSellToMerchant);
         // Capture the active shop's per-shop buy/sell percent (PlaceActionEvent.Unk6 → MerchantEvent)
         // so buy/sell and the price hover use it; reset to default when the screen closes.
         On<MerchantEvent>(e => _activeMerchantPercent = e.PricePercent <= 0 ? MerchantPricing.DefaultPercent : e.PricePercent);
@@ -59,6 +61,7 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         OnAsync<DrinkItemEvent>(OnDrinkItem);
         OnAsync<ReadItemEvent>(OnReadItem);
         OnAsync<UseItemEvent>(OnUseItem);
+        OnAsync<UseItemOnMapEvent>(OnUseItemOnMap);
         On<ReadSpellScrollEvent>(OnReadSpellScroll);
         On<ConsumeItemChargeEvent>(OnConsumeCharge);
         On<ConsumeItemSlotChargeEvent>(OnConsumeSlotCharge);
@@ -78,6 +81,26 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
             return;
 
         Receive(_returnItemInHandEvent, null);
+    }
+
+    void StowItemInHand()
+    {
+        if (_hand.Item.IsNone)
+            return;
+
+        var origin = _returnItemInHandEvent is InventorySlotEvent e ? GetSlot(new InventorySlotId(e.Id, e.SlotId)) : null;
+        if (origin != null && (origin.Item.IsNone || origin.CanCoalesce(_hand, _getItem)))
+        {
+            ReturnItemInHand();
+            return;
+        }
+
+        // Another item has taken the old place, e.g. a weapon that was exchanged
+        var owner = Resolve<IGameState>().CurrentInventory;
+        if (owner == null)
+            return;
+
+        OnGiveItem(new InventoryGiveItemEvent(new PartyMemberId(AssetType.PartyMember, owner.Id.Id)));
     }
 
     void OnSetSlotUiPosition(SetInventorySlotUiPositionEvent e)
@@ -116,6 +139,8 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
                 slot.Amount >= ItemSlot.MaxItemCount
                     ? InventoryAction.NoCoalesceFullStack
                     : InventoryAction.Coalesce,
+            // Only a single item can be worn, so several can't be exchanged for the one that is there (MAIN.EXE 0x2a4fd)
+            (AssetType.Item, AssetType.Item) when id.Slot.IsBodyPart() && _hand.Amount > 1 => InventoryAction.NoCoalesceFullStack,
             (AssetType.Item, AssetType.Item) => InventoryAction.Swap,
             _ => InventoryAction.Nothing
         };
@@ -142,55 +167,43 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         // shows when you try to pull a cursed item off a character.
         if (slot.Item.Type != AssetType.Item)
             return;
-        var tf = Resolve<ITextFormatter>();
-        Raise(new HoverTextEvent(tf.Format(Base.SystemText.InvMsg_ThisItemIsCursed)));
+        ShowMessage(Base.SystemText.InvMsg_ThisItemIsCursed);
     }
 
-    bool DoesSlotAcceptItem(ICharacterSheet sheet, ItemSlotId slotId, ItemData item)
+    /// <summary>
+    /// The reason why the item can't be equipped, or null (MAIN.EXE 0x49387)
+    /// </summary>
+    Base.SystemText? GetEquipProblem(ICharacterSheet sheet, ItemSlotId slotId, ItemSlot hand, ItemData item)
     {
-        switch (sheet.Gender)
-        {
-            case Gender.Male: if ((item.AllowedGender & Genders.Male) == 0) return false; break;
-            case Gender.Female: if ((item.AllowedGender & Genders.Female) == 0) return false; break;
-            case Gender.Neuter: if ((item.AllowedGender & Genders.Neutral) == 0) return false; break;
-        }
+        if ((hand.Flags & ItemSlotFlags.Broken) != 0)
+            return Base.SystemText.InvMsg_ThisItemIsBroken;
 
         if (!item.Class.IsAllowed(sheet.PlayerClass))
-            return false;
+            return Base.SystemText.InvMsg_ThisCharacterHasTheWrongClassForThisItem;
 
-        // if (!item.Races.IsAllowed(sheet.Races)) // Apparently never implemented in original game?
-        //     return false;
-
-        bool force = item.SlotType == ItemSlotId.RightHandOrTail && slotId is ItemSlotId.RightHand or ItemSlotId.Tail;
-        if (item.SlotType != slotId && !force)
-            return false;
-
-        switch (slotId)
+        var gender = sheet.Gender switch
         {
-            case ItemSlotId.LeftHand:
-            {
-                var rightHandId = sheet.Inventory.RightHand.Item;
-                if (rightHandId.Type != AssetType.Item)
-                    return false;
+            Gender.Male => Genders.Male,
+            Gender.Female => Genders.Female,
+            _ => Genders.Neutral
+        };
 
-                var rightHandItem = _getItem(rightHandId);
-                return rightHandItem.Hands <= 1;
-            }
-            case ItemSlotId.Tail:
-                return
-                    item.TypeId == ItemType.CloseRangeWeapon
-                    && item.SlotType is ItemSlotId.Tail or ItemSlotId.RightHandOrTail;
-            case ItemSlotId.RightHand:
-                // INV-04: a two-handed weapon needs the off-hand free (symmetric with the
-                // LeftHand check above). Without this the player could wield a 2H weapon AND a
-                // shield and gain both bonuses.
-                if (item.Hands > 1 && sheet.Inventory.LeftHand.Item.Type == AssetType.Item)
-                    return false;
-                return true;
-            default:
-                return true;
-        }
+        if ((item.AllowedGender & gender) == 0)
+            return Base.SystemText.InvMsg_ThisCharacterHasTheWrongGenderForThisItem;
+
+        // Only the number of hands counts, it doesn't matter which one is free. The tail of an Iskai is a third one.
+        int hands = item.Hands;
+        foreach (var handId in new[] { ItemSlotId.RightHand, ItemSlotId.LeftHand, ItemSlotId.Tail })
+            if (handId != slotId && sheet.Inventory.GetSlot(handId) is { Item.Type: AssetType.Item } slot)
+                hands += _getItem(slot.Item)?.Hands ?? 0;
+
+        return hands > (sheet.Race == PlayerRace.Iskai ? 3 : 2)
+            ? Base.SystemText.InvMsg_NotEnoughHandsFree
+            : null;
     }
+
+    void ShowMessage(Base.SystemText text, params object[] arguments) =>
+        Raise(new DescriptionTextEvent(Resolve<ITextFormatter>().Format(text, arguments)));
 
     bool DoesSlotAcceptItemInHand(InventoryId id, ItemSlotId slotId)
     {
@@ -201,13 +214,7 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
             case AssetType.Rations: return slotId == ItemSlotId.Rations;
             case AssetType.Item when slotId < ItemSlotId.NormalSlotCount: return true;
             case AssetType.Item when id.Type != InventoryType.Player: return false;
-            case AssetType.Item:
-            {
-                var item = _getItem(_hand!.Item);
-                var state = Resolve<IGameState>();
-                var sheet = state.GetSheet(id.ToSheetId());
-                return DoesSlotAcceptItem(sheet, slotId, item);
-            }
+            case AssetType.Item: return false; // GetBestSlot finds the right place
 
             default:
                 throw new InvalidOperationException($"Unexpected item type in hand: {_hand?.GetType()}");
@@ -223,22 +230,21 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         if (id.Id.Type != InventoryType.Player || !id.Slot.IsBodyPart())
             return ItemSlotId.None;
 
-        var state = Resolve<IGameState>();
-        var sheet = state.GetSheet(id.Id.ToSheetId());
+        // It doesn't matter which part of the body was clicked (MAIN.EXE 0x48e7b)
+        var inventory = _getInventory(id.Id);
         var item = _getItem(_hand.Item);
-
-        if (DoesSlotAcceptItem(sheet, id.Slot, item)) return id.Slot;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.Head, item)) return ItemSlotId.Head;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.Neck, item)) return ItemSlotId.Neck;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.Tail, item)) return ItemSlotId.Tail;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.RightHand, item)) return ItemSlotId.RightHand;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.LeftHand, item)) return ItemSlotId.LeftHand;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.Chest, item)) return ItemSlotId.Chest;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.RightFinger, item)) return ItemSlotId.RightFinger;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.LeftFinger, item)) return ItemSlotId.LeftFinger;
-        if (DoesSlotAcceptItem(sheet, ItemSlotId.Feet, item)) return ItemSlotId.Feet;
-
-        return ItemSlotId.None;
+        bool IsFree(ItemSlotId slot) => inventory.GetSlot(slot).Item.IsNone;
+        return item.SlotType switch
+        {
+            ItemSlotId.RightHandOrTail when
+                !IsFree(ItemSlotId.RightHand)
+                && IsFree(ItemSlotId.Tail)
+                && Resolve<IGameState>().GetSheet(id.Id.ToSheetId()).Race == PlayerRace.Iskai => ItemSlotId.Tail,
+            ItemSlotId.RightHandOrTail => ItemSlotId.RightHand,
+            ItemSlotId.RightFinger when !IsFree(ItemSlotId.RightFinger) && IsFree(ItemSlotId.LeftFinger) => ItemSlotId.LeftFinger,
+            ItemSlotId.LeftFinger when !IsFree(ItemSlotId.LeftFinger) && IsFree(ItemSlotId.RightFinger) => ItemSlotId.RightFinger,
+            _ => item.SlotType
+        };
     }
 
     static bool CanItemBeTaken(ItemSlot slot)
@@ -257,59 +263,81 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         }
     }
 
-    // Buy one unit of a merchant's wares (the merchant-slot "Sell" option = merchant sells to
-    // the player). Charges pooled party gold at the item's Value (per-shop multiplier
-    // RE-pending), gives the item to the leader, and only debits/decrements if it fit. This is
-    // the core gold-loop fix — buying used to be a free pickup with no debit and the event had
-    // no subscriber (B5).
-    void OnBuyFromMerchant(InventorySellEvent e)
+    // How many items of this kind still fit into the backpack or the merchant's stock (MAIN.EXE 0x49969, 0x68902)
+    public int GetSpaceFor(InventoryId id, ItemId itemId)
     {
-        var merchant = _getInventory(e.Id);
-        var slot = merchant?.GetSlot(e.SlotId);
-        if (slot == null || slot.Item.Type != AssetType.Item || slot.Amount == 0)
-            return;
+        var item = _getItem(itemId);
+        var inventory = _getInventory(id);
+        if (item == null || inventory == null)
+            return 0;
 
-        var item = _getItem(slot.Item);
-        if (item == null)
-            return;
-
-        int price = MerchantPricing.Price(item.Value, _activeMerchantPercent);
-        var party = TryResolve<IParty>();
-        if (party == null)
-            return;
-
-        var tf = TryResolve<ITextFormatter>();
-        if (party.TotalGold < price)
+        int space = 0;
+        for (int i = 0; i < (int)ItemSlotId.NormalSlotCount; i++)
         {
-            if (tf != null)
-                Raise(new HoverTextEvent(tf.Format(Base.SystemText.Shop_ThePartyDoesNotHaveEnoughGold)));
-            return;
+            var slot = inventory.Slots[i];
+            if (slot.Item.IsNone)
+                space += item.IsStackable ? ItemSlot.MaxItemCount : 1;
+            else if (item.IsStackable && slot.Item == itemId && slot.Amount < ItemSlot.MaxItemCount)
+                space += ItemSlot.MaxItemCount - slot.Amount;
         }
 
-        // Hand the item to the leader; abort (no charge) if there's no room.
-        var leaderInv = new InventoryId(party.Leader.Id);
-        var donor = new ItemSlot(new InventorySlotId(InventoryType.Temporary, 0, ItemSlotId.None)) { Item = slot.Item, Amount = 1 };
-        ushort given = TryGiveItems(leaderInv, donor, 1);
-        if (given == 0)
+        if (id.Type == InventoryType.Player && item.Weight > 0)
+        {
+            var sheet = TryResolve<IParty>()?.StatusBarOrder.FirstOrDefault(x => x.Id.Id == id.Id)?.Effective;
+            if (sheet != null)
+                space = Math.Min(space, Math.Max(0, (sheet.MaxWeight - sheet.TotalWeight) / item.Weight));
+        }
+
+        return space;
+    }
+
+    async AlbionTask<int> GetTradeQuantity(ItemId itemId, int available, int max, TextId prompt)
+    {
+        if (available <= 1)
+            return 1;
+
+        var item = _getItem(itemId);
+        return await RaiseQueryA(new ItemQuantityPromptEvent(new StringId(prompt), item.Icon, item.IconSubId, max, false));
+    }
+
+    // "Buy" in a shop (MAIN.EXE 0x683bf). The item goes to the person whose inventory is shown.
+    async AlbionTask OnBuyFromMerchant(InventorySellEvent e)
+    {
+        var slot = _getInventory(e.Id)?.GetSlot(e.SlotId);
+        var party = TryResolve<IParty>();
+        var buyer = Resolve<IGameState>().CurrentInventory;
+        if (party == null || buyer == null || slot == null || slot.Item.Type != AssetType.Item || slot.Amount == 0)
             return;
 
-        SpendPartyGold(price);
-        // Stock 0xFF (ItemSlot.Unlimited) is the infinite-stock sentinel — never deplete it.
+        var itemId = slot.Item;
+        var buyerId = new InventoryId(buyer.Id);
+        int price = MerchantPricing.Price(_getItem(itemId).Value, _activeMerchantPercent);
+        int max = Math.Min(Math.Min(slot.Amount, party.TotalGold / price), GetSpaceFor(buyerId, itemId));
+        if (max < 1)
+            return;
+
+        int amount = await GetTradeQuantity(itemId, slot.Amount, max, Base.SystemText.Shop_BuyHowManyItems);
+        if (amount < 1 || !await RaiseQueryA(new PayForServiceEvent(amount * price)))
+            return;
+
+        var donor = new ItemSlot(new InventorySlotId(InventoryType.Temporary, 0, ItemSlotId.None))
+            .Set(itemId, (ushort)amount, slot.Flags, slot.Charges, slot.Enchantment);
+        TryGiveItems(buyerId, donor, (ushort)amount);
+
         if (slot.Amount != ItemSlot.Unlimited)
         {
-            slot.Amount -= given;
+            slot.Amount -= (ushort)amount;
             if (slot.Amount == 0)
                 slot.Clear();
         }
+
         Update(e.Id);
-        Update(leaderInv); // MERCH-02: refresh the buyer's inventory (TryGiveItems doesn't raise it)
+        Update(buyerId);
+        Raise(new ShowServiceTextEvent(Base.SystemText.Shop_TheItemsHaveBeenBought));
     }
 
-    // Sell one unit of an owned backpack item to the active merchant (the backpack "Sell"
-    // option = player sells to merchant). Pays the per-shop price (same percent/formula as buy —
-    // Albion has no buy/sell spread), deposits the ware into the merchant so it can be bought
-    // back, and only removes/credits if the merchant had room. Mirror of OnBuyFromMerchant (B5).
-    void OnSellToMerchant(InventorySellToMerchantEvent e)
+    // "Sell" in a shop (MAIN.EXE 0x2bf20)
+    async AlbionTask OnSellToMerchant(InventorySellToMerchantEvent e)
     {
         if (e.Merchant.Type != InventoryType.Merchant)
             return;
@@ -318,46 +346,47 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         if (slot == null || slot.Item.Type != AssetType.Item || slot.Amount == 0)
             return;
 
-        var item = _getItem(slot.Item);
+        var itemId = slot.Item;
+        var item = _getItem(itemId);
         if (item == null || (item.Flags & ItemFlags.PlotItem) != 0) // vital items can't be sold
             return;
 
-        // Deposit one unit into the merchant first; abort (no payment) if there's no room.
-        var merchantInv = e.Merchant;
-        var donor = new ItemSlot(new InventorySlotId(InventoryType.Temporary, 0, ItemSlotId.None)) { Item = slot.Item, Amount = 1 };
-        ushort taken = TryGiveItems(merchantInv, donor, 1);
-        if (taken == 0)
+        int price = MerchantPricing.SellPrice(item.Value, _activeMerchantPercent);
+        int max = Math.Min(slot.Amount, GetSpaceFor(e.Merchant, itemId));
+        if (price <= 1 || max < 1)
             return;
 
-        slot.Amount -= taken;
+        int amount = await GetTradeQuantity(itemId, slot.Amount, max, Base.SystemText.Shop_SellHowManyItems);
+        if (amount < 1)
+            return;
+
+        int total = amount * price;
+        var question = Resolve<ITextFormatter>().Format(Base.SystemText.Shop_IllGiveYouNNCoinsForThatDoYouWantToSellIt, total / 10, total % 10);
+        if (!await RaiseQueryA(new YesNoPromptEvent(question)))
+            return;
+
+        var donor = new ItemSlot(new InventorySlotId(InventoryType.Temporary, 0, ItemSlotId.None))
+            .Set(itemId, (ushort)amount, slot.Flags, slot.Charges, slot.Enchantment);
+        TryGiveItems(e.Merchant, donor, (ushort)amount);
+        slot.Amount -= (ushort)amount;
         if (slot.Amount == 0)
             slot.Clear();
 
-        int price = MerchantPricing.Price(item.Value, _activeMerchantPercent);
-        if (price > 0)
-        {
-            var party = TryResolve<IParty>();
-            var leaderId = party?.Leader?.Id ?? PartyMemberId.None;
-            if (!leaderId.IsNone)
-                Raise(new DataChangeEvent(new TargetId(AssetType.PartyMember, leaderId.Id), ChangeProperty.Gold, NumericOperation.AddAmount, (ushort)price));
-        }
-
+        ShareGold(total);
         Update(e.Id);
-        Update(merchantInv);
+        Update(e.Merchant);
+        await RaiseA(new ShowMessageWindowEvent(Resolve<ITextFormatter>().Format(Base.SystemText.Shop_TheItemsHaveBeenSold)));
     }
 
-    // Pooled party-gold spend, member by member (mirrors PlaceActionManager.TrySpendGold).
-    void SpendPartyGold(int amount)
+    // Gold that the party earns is shared evenly (MAIN.EXE 0x388a0)
+    void ShareGold(int amount)
     {
-        int remaining = amount;
-        foreach (var member in Resolve<IParty>().StatusBarOrder)
+        var members = Resolve<IParty>().StatusBarOrder;
+        for (int i = 0; i < members.Count && amount > 0; i++)
         {
-            if (remaining <= 0) break;
-            int gold = member?.Effective?.Inventory?.Gold?.Amount ?? 0;
-            if (gold <= 0) continue;
-            int take = Math.Min(gold, remaining);
-            Raise(new DataChangeEvent(new TargetId(AssetType.PartyMember, member.Id.Id), ChangeProperty.Gold, NumericOperation.SubtractAmount, (ushort)take));
-            remaining -= take;
+            int share = (amount + members.Count - i - 1) / (members.Count - i);
+            Raise(new DataChangeEvent(new TargetId(AssetType.PartyMember, members[i].Id.Id), ChangeProperty.Gold, NumericOperation.AddAmount, (ushort)share));
+            amount -= share;
         }
     }
 
@@ -376,7 +405,15 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
                     slot = inventory.BackpackSlots.FirstOrDefault(x => x.Item == _hand.Item);
 
                 slot ??= inventory.BackpackSlots.FirstOrDefault(x => x.Item.IsNone);
-                slot?.TransferFrom(_hand, null, _getItem);
+                if (slot == null)
+                {
+                    var language = ReadVar(V.User.Gameplay.Language);
+                    ShowMessage(Base.SystemText.PartyPortrait_XHasNoSpaceLeft,
+                        Resolve<IGameState>().GetSheet(e.MemberId.ToSheet()).GetName(language));
+                    return;
+                }
+
+                slot.TransferFrom(_hand, null, _getItem);
                 break;
             }
 
@@ -417,14 +454,14 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
     (SpriteId sprite, int subId, int frameCount) GetSprite(ItemId id)
     {
-        switch (_hand.Item.Type)
+        switch (id.Type)
         {
             case AssetType.None: return (AssetId.None, 0, 1);
             case AssetType.Gold: return (Base.CoreGfx.UiGold, 0, 1);
             case AssetType.Rations: return (Base.CoreGfx.UiFood, 0, 1);
             case AssetType.Item:
                 {
-                    var item = _getItem(_hand.Item);
+                    var item = _getItem(id);
                     return (item.Icon, item.IconSubId, item.IconAnim);
                 }
             default:
@@ -442,8 +479,26 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
         if (!DoesSlotAcceptItemInHand(e.Id, e.SlotId))
         {
-            slotId = new InventorySlotId(slotId.Id, GetBestSlot(slotId));
-            redirected = true;
+            var best = GetBestSlot(slotId);
+            redirected = best != e.SlotId;
+            if (_hand.Item.Type == AssetType.Item && e.Id.Type == InventoryType.Player && e.SlotId.IsBodyPart())
+            {
+                var problem = best is ItemSlotId.None or < ItemSlotId.Neck
+                    ? Base.SystemText.InvMsg_YouCannotEquipThisItem
+                    : GetEquipProblem(Resolve<IGameState>().GetSheet(e.Id.ToSheetId()), best, _hand, _getItem(_hand.Item));
+
+                var worn = problem == null ? GetSlot(new InventorySlotId(e.Id, best)) : null;
+                if (worn != null && !CanItemBeTaken(worn))
+                    problem = Base.SystemText.InvMsg_ThisItemIsCursed;
+
+                if (problem != null)
+                {
+                    ShowMessage(problem.Value);
+                    return;
+                }
+            }
+
+            slotId = new InventorySlotId(slotId.Id, best);
         }
 
         if (slotId.Slot is ItemSlotId.None or ItemSlotId.CharacterBody)
@@ -454,10 +509,15 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         if (slot == null)
             return;
 
+        var action = GetInventoryAction(slotId);
+        if (action is InventoryAction.Pickup or InventoryAction.Swap or InventoryAction.Coalesce && !await CanTake(slotId, slot))
+            return;
+
         var cursorManager = Resolve<ICursorManager>();
         var window = Resolve<IGameWindow>();
         var cursorUiPosition = window.PixelToUi(cursorManager.Position);
 
+        var itemInHand = _hand.Item;
         switch (GetInventoryAction(slotId))
         {
             case InventoryAction.Pickup:
@@ -481,10 +541,9 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
             case InventoryAction.PutDown:
             {
-                // #61: the off-hand (LeftHand) holds at most ONE ammunition item (the original caps
-                // it for ranged weapons); the rest stays in the backpack. Non-ammo transfers in full.
-                var heldData = _hand.Item.Type == AssetType.Item ? _getItem(_hand.Item) : null;
-                ushort? putQuantity = (slotId.Slot == ItemSlotId.LeftHand && heldData?.TypeId == ItemType.Ammo)
+                // Exactly one item goes on the body, whatever it is; the rest stays in the hand (MAIN.EXE 0x2a4fd).
+                // Ammunition is refilled from the backpack.
+                ushort? putQuantity = _hand.Item.Type == AssetType.Item && slotId.Slot.IsBodyPart()
                     ? (ushort)1
                     : null;
 
@@ -571,7 +630,26 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         ApplyCurseOnEquip(slot);
         Update(slotId.Id);
         SetCursor();
+
+        // Some things have a text for this, e.g. cursed weapons or the gun that Tom leaves in the locker
+        if (action is InventoryAction.PutDown or InventoryAction.Swap && slot.Item == itemInHand && itemInHand.Type == AssetType.Item)
+        {
+            if (slotId.Id.Type == InventoryType.Player && slotId.Slot.IsBodyPart())
+                await TriggerAction(ActionType.EquipItem, itemInHand, slotId.Id);
+            else if (slotId.Id.Type == InventoryType.Chest)
+                await TriggerAction(ActionType.PlacedItemInChest, itemInHand, default);
+        }
     }
+
+    AlbionTask<bool> TriggerAction(ActionType type, ItemId item, InventoryId id) =>
+        RaiseQueryA(new TriggerActionEvent(type, (byte)(_getItem(item)?.TypeId ?? 0), item,
+            id.Type == InventoryType.Player ? id.ToAssetId() : default));
+
+    // Things like the seed or the amulet of the goddess stay where they are, somebody says why (MAIN.EXE 0x48fb2)
+    AlbionTask<bool> CanTake(InventorySlotId slotId, ItemSlot slot) =>
+        slotId.Id.Type != InventoryType.Player || slot == null || slot.Item.Type != AssetType.Item
+            ? AlbionTask.FromResult(true)
+            : TriggerAction(slotId.Slot.IsBodyPart() ? ActionType.UnequipItem : ActionType.DropItem, slot.Item, slotId.Id);
 
     // Equipping a cursed item traps it: the template's Cursed flag becomes the per-slot
     // Cursed flag the take-guard (CanItemBeTaken) already checks, so it can't be removed
@@ -595,6 +673,16 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
     async AlbionTask OnDiscard(InventoryDiscardEvent e)
     {
         var inventory = _getInventory(e.Id);
+
+        var worn = inventory.GetSlot(e.SlotId);
+        if (worn != null && !CanItemBeTaken(worn)) // A cursed item can't be got rid of that way either
+        {
+            ShowCannotTakeMessage(worn);
+            return;
+        }
+
+        if (!await CanTake(new InventorySlotId(e.Id, e.SlotId), worn))
+            return;
 
         // Vital plot items (ItemFlags.PlotItem — the Goddess' amulet, quest keys etc)
         // can never be thrown away: losing one would soft-lock the game.
@@ -788,7 +876,7 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         // the item — Compass/Clock/Monster-Eye are permanent toggleable HUD items.
         var tf = Resolve<ITextFormatter>();
         Raise(new SetSpecialItemActiveEvent(item.Id, true));
-        Raise(new HoverTextEvent(tf.Format(textId)));
+        Raise(new DescriptionTextEvent(tf.Format(textId)));
     }
 
     void OnActivateItemSpell(ActivateItemSpellEvent e)
@@ -811,7 +899,7 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
         var spell = Assets.LoadSpell(item.Spell);
         if (spell != null && UAlbion.Game.Combat.SpellTargeting.IsOffensive(spell.Targets))
         {
-            Raise(new HoverTextEvent(Resolve<ITextFormatter>().Format(Base.SystemText.MapPopup_ThisItemDoesntWorkHere)));
+            ShowMessage(Base.SystemText.InvMsg_WrongSpellArea);
             return;
         }
 
@@ -1075,6 +1163,34 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
     // The generic "Use" verb: run the item's UseItem chain (torches, tools, quest items).
     // The menu only offers Use when a chain exists, so this is never a silent dead click.
+    /// <summary>
+    /// Like in the original the leader is asked "Use which item?" and can choose one of the worn items or one from the
+    /// backpack (MAIN.EXE 0x22483 and 0x7ec65).
+    /// </summary>
+    async AlbionTask OnUseItemOnMap(UseItemOnMapEvent e)
+    {
+        var item = (AssetId)_hand.Item;
+        if (item.Type != AssetType.Item)
+        {
+            var inventory = Resolve<IParty>().Leader?.Effective?.Inventory;
+            if (inventory == null)
+                return;
+
+            var worn = inventory.EnumerateBodyParts().ToList();
+            var items = worn
+                .Concat(inventory.EnumerateAll().Except(worn))
+                .Where(x => x.Item.Type == AssetType.Item && x.Amount > 0)
+                .Select(x => (ItemId)x.Item)
+                .Distinct()
+                .ToList();
+
+            item = await RaiseQueryA(new ItemPromptEvent(new StringId((TextId)Base.SystemText.MapPopup_UseWhichItem), items));
+        }
+
+        if (item.Type == AssetType.Item)
+            Raise(new TriggerMapTileEvent(TriggerType.UseItem, e.X, e.Y) { UsedItem = item });
+    }
+
     AlbionTask OnUseItem(UseItemEvent e)
     {
         var inv = _getInventory(e.SlotId.Id);
@@ -1128,25 +1244,26 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
         if (target == null)
         {
-            Raise(new HoverTextEvent(tf.Format(Base.SystemText.InvMsg_NoOneKnowsThisSpellClass)));
+            ShowMessage(Base.SystemText.InvMsg_NoOneKnowsThisSpellClass);
             return;
         }
 
         if (target.Effective.Magic.KnownSpells.Contains(spell.Id))
         {
-            Raise(new HoverTextEvent(tf.Format(Base.SystemText.InvMsg_ThisSpellIsAlreadyKnown)));
+            ShowMessage(Base.SystemText.InvMsg_ThisSpellIsAlreadyKnown);
             return;
         }
 
         if (target.Effective.Level < spell.LevelRequirement)
         {
-            Raise(new HoverTextEvent(tf.Format(Base.SystemText.InvMsg_ThisSpellsLevelIsTooHigh)));
+            ShowMessage(Base.SystemText.InvMsg_ThisSpellsLevelIsTooHigh);
             return;
         }
 
         // INV-02: teach the spell to the validated learner (target), not the scroll's holder.
         Raise(new LearnSpellEvent(target.Id.ToSheet(), item.Spell));
-        Raise(new HoverTextEvent(tf.Format(Base.SystemText.InvMsg_XLearnedTheSpell)));
+        Raise(new SetContextEvent(ContextType.Subject, target.Id)); // {SUBJ}
+        ShowMessage(Base.SystemText.InvMsg_XLearnedTheSpell);
         
         slot.Amount--;
         Update(e.SlotId.Id);

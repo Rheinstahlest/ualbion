@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UAlbion.Api.Eventing;
 using UAlbion.Api.Visual;
 using UAlbion.Core.Events;
@@ -13,11 +13,14 @@ public sealed class SkyboxRenderable : Component, ISkybox
     readonly SkyboxManager _manager;
     readonly SingleBuffer<SkyboxUniformInfo> _uniformBuffer;
 
-    internal SkyboxRenderable(ITextureHolder texture, ISamplerHolder sampler, SkyboxManager manager, ICamera camera)
+    readonly int _textureHeight; // In pixels of the original
+
+    internal SkyboxRenderable(ITextureHolder texture, int textureHeight, ISamplerHolder sampler, SkyboxManager manager, ICamera camera)
     {
         ArgumentNullException.ThrowIfNull(texture);
         ArgumentNullException.ThrowIfNull(sampler);
         _manager = manager;
+        _textureHeight = textureHeight;
 
         _uniformBuffer = new SingleBuffer<SkyboxUniformInfo>(new SkyboxUniformInfo(), BufferUsage.UniformBuffer, "SpriteUniformBuffer");
         ResourceSet = new SkyboxResourceSet
@@ -44,6 +47,25 @@ public sealed class SkyboxRenderable : Component, ISkybox
             float hFov = 2f * MathF.Atan(MathF.Tan(vFov * 0.5f) * (aspect > 0 ? aspect : 1f));
             float yawScale = hFov > 0 ? 1f / hFov : 0.6f;
 
+            var lens = _tileAmount > 0 ? camera as PerspectiveCamera : null;
+            if (lens is { LensHeight: > 0 })
+            {
+                // MAIN.EXE 0xc0ce2: the picture isn't scaled, its line yPosition is on the horizon.
+                // 0xbe2e9: every column shows the part of the picture that belongs to its angle.
+                float scale = lens.LensHeight / 192; // Also with the wide view, otherwise the picture would end below the top of the screen
+                float height = lens.Viewport.Y;
+                _uniformBuffer.Data = new SkyboxUniformInfo
+                {
+                    uYaw = -camera.Yaw * _tileAmount / (2 * MathF.PI),
+                    uTilesPerRadian = _tileAmount / (2 * MathF.PI),
+                    uTanHalfWidth = lens.TanHalfWidth,
+                    uTop = (lens.HorizonY - _yPosition * scale) / height,
+                    uInverseHeight = height / (_textureHeight * scale),
+                    uColour = _colour / 256.0f + (lens.IsFreeLook ? 2 : 0) // The sky goes on above the picture
+                };
+                return;
+            }
+
             _uniformBuffer.Data = new SkyboxUniformInfo
             {
                 uYaw = camera.Yaw,
@@ -53,6 +75,17 @@ public sealed class SkyboxRenderable : Component, ISkybox
             };
         });
 
+    }
+
+    int _yPosition;
+    int _tileAmount;
+    byte _colour;
+
+    public void SetLayout(int yPosition, int tileAmount, byte colour)
+    {
+        _yPosition = yPosition;
+        _tileAmount = tileAmount;
+        _colour = colour;
     }
 
     public string Name => ResourceSet.Texture.Name;

@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Numerics;
+using UAlbion.Formats.ScriptEvents;
+using UAlbion.Game.Combat;
 using UAlbion.Api;
 using UAlbion.Api.Eventing;
 using UAlbion.Config;
@@ -25,6 +27,7 @@ public class DungeonMap : GameComponent, IMap
     LabyrinthData _labyrinthData;
     LogicalMap3D _logicalMap;
     AutomapDialog _automap;
+    bool _hasDiscoveredSurroundings;
     TilemapRequest _tilemapProperties;
     readonly System.Collections.Generic.Dictionary<int, Npc3D> _npc3ds = [];
     float _backgroundRed;
@@ -40,17 +43,47 @@ public class DungeonMap : GameComponent, IMap
         _sceneObjects = new($"MapObjects_{mapId}");
 
         On<TriggerMapTileEvent>(TileTriggered);
-        On<MapInitEvent>(_ => FireEventChains(TriggerType.MapInit, true));
-        On<SlowClockEvent>(_ => FireEventChains(TriggerType.EveryStep, false));
-        On<HourElapsedEvent>(_ => FireEventChains(TriggerType.EveryHour, false));
-        On<DayElapsedEvent>(_ => FireEventChains(TriggerType.EveryDay, false));
+        OnAsync<MapInitEvent>(e => FireEventChains(TriggerType.MapInit, true, e.FromSavedGame));
+        OnAsync<MTickElapsedEvent>(_ => FireEventChains(TriggerType.EveryStep, false));
+        OnAsync<HourElapsedEvent>(_ => FireEventChains(TriggerType.EveryHour, false));
+        OnAsync<DayElapsedEvent>(_ => FireEventChains(TriggerType.EveryDay, false));
         On<PlayerEnteredTileEvent>(OnPlayerEnteredTile);
+        On<FastClockEvent>(_ => DiscoverSurroundings());
+        On<NpcEnteredTileEvent>(OnNpcEnteredTile);
         On<ChangeNpcMovementEvent>(OnChangeNpcMovement);
         On<ChangeNpcSpriteEvent>(OnChangeNpcSprite);
         On<ChangeIconEvent>(ChangeIcon);
         On<SpinnerEvent>(OnSpinner);
+        After<ModifyNpcOffEvent>(e => UpdateNpcStatus(e.NpcNum));
+        After<NpcOffEvent>(e => UpdateNpcStatus(e.NpcNum));
+        After<NpcOnEvent>(e => UpdateNpcStatus(e.NpcNum));
+        On<EndCombatEvent>(OnCombatEnded);
         // On<UnloadMapEvent>(_ => Unload());
     }
+
+    // The objects of the map don't get any events during a fight, because then the combat scene is shown.
+    // So the map has to remove the defeated monsters.
+    void OnCombatEnded(EndCombatEvent e)
+    {
+        foreach (var (number, npc) in _npc3ds)
+        {
+            if (npc == null || !npc.OnCombatEnded(e.Result))
+                continue;
+
+            Raise(new NpcOffEvent((byte)number));
+            UpdateNpcStatus(number); // Raise doesn't call our own handler
+        }
+    }
+
+    void UpdateNpcStatus(int number)
+    {
+        var game = Resolve<IGameState>();
+        if (_npc3ds.TryGetValue(number, out var npc) && npc != null)
+            npc.IsActive = !game.IsNpcDisabled(MapId.None, (byte)number);
+    }
+
+    bool IsWall(int x, int y) =>
+        x >= 0 && y >= 0 && x < _logicalMap.Width && y < _logicalMap.Height && _logicalMap.GetWall(x, y).Item2 != null;
 
     // Spinner tile (RE docs/re/RE_OPCODES_WORLD.md, handler 0x3a8a1): sets the party's FACING — 0..3 are
     // absolute quadrants (N/E/S/W); 4 = random direction (the classic disorientation tile). It only
@@ -63,7 +96,7 @@ public class DungeonMap : GameComponent, IMap
         {
             // yaw 0 = N; quadrant = round(yaw / 90°). Pick one of the other three quadrants so
             // the party always ends up facing somewhere new.
-            int current = ((int)MathF.Round(_camera.Yaw / (MathF.PI / 2f)) % 4 + 4) % 4;
+            int current = ((int)MathF.Round(-_camera.Yaw / (MathF.PI / 2f)) % 4 + 4) % 4;
             dir = (current + 1 + Resolve<UAlbion.Game.IRandom>().Generate(3)) % 4;
         }
         Raise(new UAlbion.Formats.ScriptEvents.PartyTurnEvent((UAlbion.Formats.Direction)(dir & 3)));
@@ -83,7 +116,8 @@ public class DungeonMap : GameComponent, IMap
         bool relative = e.Scope is EventScope.RelPerm or EventScope.RelTemp;
         bool temp = e.Scope is EventScope.AbsTemp or EventScope.RelTemp;
 
-        if (relative && context.Source.AssetId.Type != AssetType.Map)
+        // If an item was used on the tile then the source is that item, but it still has the coordinates of the tile
+        if (relative && context.Source.AssetId.Type != AssetType.Map && context.Source.Trigger != TriggerType.UseItem)
         {
             ApiUtil.Assert($"Event {e} must be triggered from a map event if using relative coordinates");
             return;
@@ -92,6 +126,30 @@ public class DungeonMap : GameComponent, IMap
         byte x = relative ? (byte)(e.X + context.Source.X) : (byte)e.X;
         byte y = relative ? (byte)(e.Y + context.Source.Y) : (byte)e.Y;
         _logicalMap.Modify(x, y, e.ChangeType, temp, e.Layers, e.Value);
+    }
+
+    void OnNpcEnteredTile(NpcEnteredTileEvent e) // e.g. the robots in the Toronto open their doors this way
+    {
+        if (e.NpcNum >= _mapData.Npcs.Count || !_mapData.Npcs[e.NpcNum].TriggersZones)
+            return;
+
+        var zone = _logicalMap?.GetOffsetZone(e.X, e.Y);
+        if (zone?.Node == null || (zone.Trigger & TriggerTypes.Npc) == 0)
+            return;
+
+        var source = new EventSource(_mapData.Id, TriggerType.Npc, zone.X, zone.Y) { NpcNum = e.NpcNum };
+        Raise(new TriggerChainEvent(_mapData, zone.EventIndex, source));
+    }
+
+    // The original looks around as soon as the party arrives on the map (MAIN.EXE 0x1183b), not only after the first step
+    void DiscoverSurroundings()
+    {
+        if (_hasDiscoveredSurroundings || _automap == null || TryResolve<IParty>()?.Leader is not { } leader)
+            return;
+
+        var position = leader.GetPosition();
+        _hasDiscoveredSurroundings = true;
+        _automap.MarkDiscovered((int)MathF.Floor(position.X), (int)MathF.Floor(position.Z));
     }
 
     void OnPlayerEnteredTile(PlayerEnteredTileEvent e)
@@ -135,7 +193,34 @@ public class DungeonMap : GameComponent, IMap
     public MapType MapType => MapType.ThreeD;
     public IMapData MapData => _mapData;
     public Vector3 TileSize => _labyrinthData?.TileSize ?? Vector3.One * 512;
-    public float BaseCameraHeight => (_labyrinthData?.CameraHeight ?? 0) != 0 ? _labyrinthData.CameraHeight * 8 : TileSize.Y / 2;
+
+    // The eyes are always at the same height, but not too near to the floor or the ceiling (MAIN.EXE 0x1a08b, 0x94b84).
+    // The field "CameraHeight" of the labyrinth is the position of the horizon on the screen (0x94ad8).
+    const float EyeHeight = 165;
+    public float BaseCameraHeight => Math.Clamp(EyeHeight, TileSize.Y / 32, TileSize.Y - TileSize.Y / 32);
+
+    /// <summary>
+    /// The original uses the most similar colour of the palette (MAIN.EXE 0x7113b).
+    /// The upper byte tells the shader the index of the colour, so that the haze gets darker at night.
+    /// </summary>
+    uint GetFogColor()
+    {
+        var palette = Assets.LoadPalette(_logicalMap.PaletteId).GetPaletteAtTime(0);
+        int best = 1, bestDistance = int.MaxValue;
+        for (int i = 1; i < palette.Length; i++)
+        {
+            var (r, g, b, _) = ApiUtil.UnpackColor(palette[i]);
+            int red = r - _labyrinthData.FogRed, green = g - _labyrinthData.FogGreen, blue = b - _labyrinthData.FogBlue;
+            int distance = red * red + green * green + blue * blue;
+            if (distance >= bestDistance)
+                continue;
+
+            best = i;
+            bestDistance = distance;
+        }
+
+        return (palette[best] & 0xffffff) | ((uint)best << 24);
+    }
 
     void Setup(IGameState state)
     {
@@ -147,6 +232,13 @@ public class DungeonMap : GameComponent, IMap
         // runs — that's where LogicalMap replays persisted Perm/Temp changes (#95). FlatMap (2D)
         // already does this; DungeonMap didn't, so 3D wall/floor/ceiling changes (opened doors,
         // dissolved walls) were never re-applied on map re-entry.
+        if (_camera is PerspectiveCamera lens)
+        {
+            lens.HorizonShift = (short)_labyrinthData.CameraHeight;
+            lens.Pitch = 0;
+            lens.FarDistance = Math.Max(5, (int)_labyrinthData.MaxVisibleTiles) * TileSize.X; // MAIN.EXE 0x94739
+        }
+
         _logicalMap = AttachChild(new LogicalMap3D(_mapData, _labyrinthData, state.TemporaryMapChanges, state.PermanentMapChanges));
 
         var properties = new TilemapRequest
@@ -154,13 +246,15 @@ public class DungeonMap : GameComponent, IMap
             Id = MapId,
             Width = (uint)_logicalMap.Width,
             Scale = _labyrinthData.TileSize,
-            Origin = _labyrinthData.TileSize.Y / 2 * Vector3.UnitY,
+            // The cube is centred on its origin, but everything else (collision, zones, picking, automap) treats
+            // tile N as the area from N to N+1. So the picture has to move by half a tile to match.
+            Origin = _labyrinthData.TileSize / 2,
             HorizontalSpacing = _labyrinthData.TileSize * Vector3.UnitX,
             VerticalSpacing = _labyrinthData.TileSize * Vector3.UnitZ,
             AmbientLightLevel = _labyrinthData.Lighting,
-            FogColor = _labyrinthData.FogColor,
+            FogColor = GetFogColor(),
             ObjectYScaling = _labyrinthData.ObjectYScaling,
-            Pipeline = DungeonTilemapPipeline.Normal,
+            Pipeline = DungeonTilemapPipeline.NoCulling, // see-through walls show their back, like in the original
             SmoothTextures = ReadVar(V.Game.Graphics.SmoothDungeonTextures) // #34: opt-in, default off = vanilla
         };
 
@@ -187,6 +281,7 @@ public class DungeonMap : GameComponent, IMap
 
             var factory = Resolve<ICoreFactory>();
             _skybox = factory.CreateSkybox(background, _camera);
+            _skybox?.SetLayout(_labyrinthData.BackgroundYPosition, _labyrinthData.BackgroundTileAmount, _labyrinthData.BackgroundColour);
         }
 
         var palette = Assets.LoadPalette(_logicalMap.PaletteId);
@@ -234,6 +329,14 @@ public class DungeonMap : GameComponent, IMap
             }
         }
 
+        else
+        {
+            // Isn't part of a saved game. Without it nobody reacts after loading, e.g. the sign of the council house in Jirinaar
+            for (int i = 0; i < _logicalMap.Npcs.Count; i++)
+                if (game.Npcs[i] is { } loaded)
+                    loaded.EventSet = _logicalMap.Events;
+        }
+
         for (int i = 0; i < _logicalMap.Npcs.Count; i++)
             BuildNpc(_logicalMap.Npcs[i], i, properties, game);
         game.MapIdForNpcs = MapId;
@@ -246,7 +349,7 @@ public class DungeonMap : GameComponent, IMap
                 var group = _logicalMap.GetObject(x, y);
                 if (group == null) continue;
                 foreach (var subObject in group.SubObjects)
-                    _sceneObjects.Add(MapObject.Build(x, y, _labyrinthData, subObject, properties));
+                    _sceneObjects.Add(MapObject.Build(x, y, _labyrinthData, subObject, properties, true, IsWall));
             }
         }
     }
@@ -301,6 +404,9 @@ public class DungeonMap : GameComponent, IMap
         if (group.IsNone)
             return;
 
+        if (npc.IsUnused)
+            return;
+
         if (group.Type != AssetType.ObjectGroup)
         {
             Warn($"[3DMap] Tried to load npc with object group of incorrect type: {group}");
@@ -315,15 +421,16 @@ public class DungeonMap : GameComponent, IMap
             return;
         }
 
-        var npc3d = new Npc3D(state, npc, properties, _logicalMap.Width, _logicalMap.Height, (byte)index);
+        var npc3d = new Npc3D(state, npc, properties, _logicalMap.Width, _logicalMap.Height, (byte)index, _logicalMap.BlocksSight);
         var objectData = _labyrinthData.ObjectGroups[group.Id - 1];
         foreach (var subObject in objectData.SubObjects)
         {
-            var obj = MapObject.Build(state.X, state.Y, _labyrinthData, subObject, properties);
+            var obj = MapObject.Build(state.X, state.Y, _labyrinthData, subObject, properties, true, IsWall);
             npc3d.AddPart(obj, state.X, state.Y);
         }
 
         _npc3ds[index] = npc3d;
+        npc3d.IsActive = !game.IsNpcDisabled(MapId.None, (byte)index);
         _sceneObjects.Add(npc3d);
     }
 
@@ -384,7 +491,10 @@ public class DungeonMap : GameComponent, IMap
         AssetId sourceId = _mapData.Id;
         if (e.Type == TriggerType.UseItem)
         {
-            var held = TryResolve<UAlbion.Game.State.Player.IInventoryManager>()?.ItemInHand.Item ?? AssetId.None;
+            AssetId held = e.UsedItem.IsNone
+                ? TryResolve<UAlbion.Game.State.Player.IInventoryManager>()?.ItemInHand.Item ?? AssetId.None
+                : e.UsedItem;
+
             if (!held.IsNone)
                 sourceId = held;
         }
@@ -393,8 +503,10 @@ public class DungeonMap : GameComponent, IMap
         Raise(new TriggerChainEvent(_mapData, zone.EventIndex, source));
     }
 
-    void FireEventChains(TriggerType type, bool log)
+    // One after the other, and the rest isn't run if the map has changed (MAIN.EXE 0x3236a)
+    async AlbionTask FireEventChains(TriggerType type, bool log, bool onlySounds = false)
     {
+        var exchange = Exchange; // Still needed if an event leads to another map and this one is removed
         var zones = ZoneListPool.Shared.Borrow();
         _mapData.GetZonesOfType(zones, type.ToBitField());
 
@@ -411,15 +523,20 @@ public class DungeonMap : GameComponent, IMap
                 if (zone.EventIndex == EventNode.UnusedEventId)
                     continue;
 
-                Raise(new TriggerChainEvent(_mapData, zone.EventIndex,
-                    new EventSource(_mapData.Id, type, zone.X, zone.Y)));
-            }
+                if (onlySounds && !MapInitSounds.IsOnlySound(zone.Node))
+                    continue;
 
-            if (!log)
-                Raise(new SetLogLevelEvent(LogLevel.Info));
+                await RaiseA(new TriggerChainEvent(_mapData, zone.EventIndex,
+                    new EventSource(_mapData.Id, type, zone.X, zone.Y)));
+
+                if (Exchange == null)
+                    break;
+            }
         }
         finally
         {
+            if (!log)
+                exchange?.Raise(new SetLogLevelEvent(LogLevel.Info), this);
             ZoneListPool.Shared.Return(zones);
         }
     }

@@ -26,10 +26,17 @@ public class Compass : Dialog
     byte _ticks;
     byte _frame;
 
+    bool _isCovered; // by a picture
+
     public Compass() : base(DialogPositioning.TopLeft)
 
     {
         On<FastClockEvent>(_ => Update());
+        On<CoverMapEvent>(e =>
+        {
+            _isCovered = e.IsCovered;
+            Update();
+        });
         _face = new UiSpriteElement(AssetId.None);
         _marker = new UiSpriteElement(AssetId.None);
         _markerStacker = new FixedPositionStacker().Add(_marker, 0, 0);
@@ -40,7 +47,7 @@ public class Compass : Dialog
 
     void Update()
     {
-        bool active = ((Resolve<IGameState>()?.ActiveItems ?? 0) & ActiveItems.Compass) != 0;
+        bool active = !_isCovered && (ReadVar(V.Game.Ui.ClockAndCompass) || ((Resolve<IGameState>()?.ActiveItems ?? 0) & ActiveItems.Compass) != 0);
         if (active)
         {
             _ticks++;

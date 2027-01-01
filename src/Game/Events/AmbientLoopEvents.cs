@@ -8,18 +8,18 @@ namespace UAlbion.Game.Events;
 /// voice control the original tracks in NpcState.ActiveSfx (RE 6 fcn.0004356a/fcn.00062f60).
 /// Key uniquely identifies the voice (e.g. npcIndex*4 + slot) so it can be stopped/moved later.
 /// Position is in TILE coordinates (the audio backend scales by the map's tile size, like
-/// the normal positional sound path). Looping voices persist until stopped; non-looping
-/// (Looping=false) play once and are not tracked.
+/// the normal positional sound path). Voices with a restart chance persist until
+/// stopped; the others play once and are not tracked.
 /// </summary>
 public class StartAmbientLoopEvent : GameEvent
 {
-    public StartAmbientLoopEvent(int key, SampleId sample, float volume, bool looping, int radius, float tileX, float tileY)
+    public StartAmbientLoopEvent(int key, SampleId sample, float volume, int restartChance, int sampleRate, float tileX, float tileY)
     {
         Key = key;
         Sample = sample;
         Volume = volume;
-        Looping = looping;
-        Radius = radius;
+        RestartChance = restartChance;
+        SampleRate = sampleRate;
         TileX = tileX;
         TileY = tileY;
     }
@@ -27,8 +27,8 @@ public class StartAmbientLoopEvent : GameEvent
     public int Key { get; }
     public SampleId Sample { get; }
     public float Volume { get; }     // 0..1
-    public bool Looping { get; }
-    public int Radius { get; }       // world units (RE default 11000)
+    public int RestartChance { get; } // 0 = play once, 100 = endless loop, otherwise restarted at random intervals
+    public int SampleRate { get; }   // Playback speed in Hz (original default: 11000)
     public float TileX { get; }
     public float TileY { get; }
 }

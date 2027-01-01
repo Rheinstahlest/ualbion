@@ -15,6 +15,9 @@ public class ConversationTopicWindow : ModalDialog
     readonly List<WordId> _currentWords = [];
     AlbionTaskCore<WordId> _source;
 
+    /// <summary>True when the player typed a word that isn't in the game's dictionary (as opposed to cancelling)</summary>
+    public bool WasUnknownWordEntered { get; private set; }
+
     public ConversationTopicWindow(int depth) : base(DialogPositioning.Center, depth)
     {
         // TODO: Keyboard support
@@ -43,7 +46,7 @@ public class ConversationTopicWindow : ModalDialog
 
         var source = _source;
         _source = null;
-        source.SetResult(e);
+        source?.SetResult(e); // null: already answered, e.g. closed while a word was being typed
     }
 
     public AlbionTask<WordId> GetWord(IDictionary<WordId, WordStatus> words)
@@ -53,6 +56,7 @@ public class ConversationTopicWindow : ModalDialog
 
         RemoveAllChildren();
         IsActive = true;
+        WasUnknownWordEntered = false;
         _source = new AlbionTaskCore<WordId>("ConversationTopicWindow.GetWord");
 
         var elements = new List<IUiElement>();
@@ -65,6 +69,7 @@ public class ConversationTopicWindow : ModalDialog
             words
             .OrderBy(x => x.Value)
             .ThenBy(x => lookup.GetText(x.Key, language))
+            .DistinctBy(x => lookup.GetText(x.Key, language)) // Several words can have the same text
             .Select(x =>
             {
                 _currentWords.Add(x.Key);
@@ -85,7 +90,7 @@ public class ConversationTopicWindow : ModalDialog
 
         if (wordButtons.Length > 0)
         {
-            elements.Add(new GroupingFrame(new VerticalStacker(wordButtons)));
+            elements.Add(new GroupingFrame(new PagedList(wordButtons)));
             elements.Add(new Spacing(0, 3));
         }
 
@@ -104,6 +109,8 @@ public class ConversationTopicWindow : ModalDialog
     {
         var wordString = await RaiseQueryA(new TextPromptEvent());
         var wordLookup = Resolve<IWordLookup>();
-        return wordLookup.Parse(wordString);
+        var word = wordLookup.Parse(wordString);
+        WasUnknownWordEntered = word.IsNone && !string.IsNullOrWhiteSpace(wordString);
+        return word;
     }
 }

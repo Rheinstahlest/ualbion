@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UAlbion.Api;
+using UAlbion.Api.Visual;
 using UAlbion.Config;
+using UAlbion.Core.Visual;
 using UAlbion.Formats;
 using UAlbion.Formats.Assets;
 using UAlbion.Formats.Assets.Save;
@@ -12,6 +14,7 @@ using UAlbion.Game.Events;
 using UAlbion.Game.Gui.Controls;
 using UAlbion.Game.Gui.Dialogs;
 using UAlbion.Game.Gui.Text;
+using UAlbion.Game.State;
 using UAlbion.Game.Text;
 
 namespace UAlbion.Game.Gui.Menus;
@@ -20,8 +23,12 @@ public class PickSaveSlotMenu : ModalDialog
 {
     readonly bool _showEmptySlots;
     readonly StringId _stringId;
-    const ushort MaxSaveNumber = 99;
+    const ushort MaxSaveNumber = SaveSlots.Last;
     const int SlotsPerPage = 10;
+    const int PictureWidth = 48;
+    const int PictureHeight = 30;
+    const int SlotsPerPageWithPictures = 5;
+    readonly Dictionary<string, ITexture> _pictures = [];
     int _page;
 
     public PickSaveSlotMenu(bool showEmptySlots, TextId textId, int depth) : this(showEmptySlots, new StringId(textId), depth) { }
@@ -52,35 +59,79 @@ public class PickSaveSlotMenu : ModalDialog
         Remove();
     }
 
-    string BuildSaveFilename(ushort i)
+    string BuildSaveFilename(ushort i) => SaveSlots.GetPath(Resolve<IPathResolver>(), i);
+
+    // Made when the game was saved, see SaveThumbnailManager. The ones of the original have none.
+    ITexture GetPicture(IFileSystem disk, string path)
     {
-        var pathResolver = Resolve<IPathResolver>();
-        // TODO: This path currently exists in two places: here and Game\State\GameState.cs
-        return pathResolver.ResolvePath($"$(SAVES)/SAVE.{i:D3}");
+        if (_pictures.TryGetValue(path, out var picture))
+            return picture;
+
+        if (disk.FileExists(path))
+            picture = TryResolve<IRgbaImageLoader>()?.LoadPng(disk.ReadAllBytes(path));
+        _pictures[path] = picture;
+        return picture;
+    }
+
+    IUiElement BuildSlotButton(IFileSystem disk, ushort slotNumber, string label, bool withDate)
+    {
+        var filename = BuildSaveFilename(slotNumber);
+        string name;
+        try
+        {
+            using var s = AlbionSerdes.CreateReader(disk.OpenRead(filename));
+            name = SavedGame.GetName(s) ?? "Invalid";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            name = "Damaged";
+        }
+
+        var date = File.GetLastWriteTime(filename).ToString("dd.MM. HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var text = $"{label}    {name}";
+        if (ReadVar(V.Game.Ui.SavePictures))
+        {
+            var picture = GetPicture(disk, filename + ".png");
+            return new Button(new HorizontalStacker(
+                new FixedSize(PictureWidth, PictureHeight, picture == null
+                    ? new Spacing(PictureWidth, PictureHeight)
+                    : new UiTextureElement(picture, PictureWidth, PictureHeight)),
+                new Spacing(5, 0),
+                new VerticalStacker(
+                    new Spacing(MaxSaveSlotWidth - PictureWidth - 5, 4),
+                    new SimpleText(text),
+                    new Spacing(0, 2),
+                    new SimpleText($"        {date}")))) { Theme = ButtonTheme.Frameless }
+                .OnClick(() => PickSlot(slotNumber));
+        }
+
+        if (withDate)
+            text += "   " + date;
+        return new ConversationOption(new LiteralText(text), MaxSaveSlotWidth, null, () => PickSlot(slotNumber));
     }
 
     const int MaxSaveSlotWidth = 280;
     protected override void Subscribed() => Rebuild();
 
-    // Pages beyond the first only appear when needed: the save dialog always offers all
-    // 99 slots; the load dialog pages up to the highest slot that actually has a file.
-    int PageCount(IFileSystem disk)
+    // The save dialog always offers all 99 slots, the load dialog only the ones that have a file. There the ones of the
+    // game itself come first, the newest at the top.
+    ushort[] GetSlots(IFileSystem disk)
     {
-        if (_showEmptySlots)
-            return (MaxSaveNumber + SlotsPerPage - 1) / SlotsPerPage;
-
-        int highest = 0;
-        for (ushort i = 1; i <= MaxSaveNumber; i++)
-            if (disk.FileExists(BuildSaveFilename(i)))
-                highest = i;
-        return Math.Max(1, (highest + SlotsPerPage - 1) / SlotsPerPage);
+        var slots = Enumerable.Range(1, MaxSaveNumber).Select(x => (ushort)x);
+        return _showEmptySlots
+            ? slots.ToArray()
+            : SaveSlots.GetAutomatic(Resolve<IPathResolver>())
+                .Concat(slots.Where(x => disk.FileExists(BuildSaveFilename(x))))
+                .ToArray();
     }
 
     void Rebuild()
     {
         RemoveAllChildren();
         var disk = Resolve<IFileSystem>();
-        int pageCount = PageCount(disk);
+        var slots = GetSlots(disk);
+        int slotsPerPage = ReadVar(V.Game.Ui.SavePictures) ? SlotsPerPageWithPictures : SlotsPerPage;
+        int pageCount = Math.Max(1, (slots.Length + slotsPerPage - 1) / slotsPerPage);
         if (_page >= pageCount) _page = pageCount - 1;
         if (_page < 0) _page = 0;
 
@@ -97,18 +148,14 @@ public class PickSaveSlotMenu : ModalDialog
             });
 
         var buttons = new List<IUiElement>();
-        var first = (ushort)(_page * SlotsPerPage + 1);
-        var last = (ushort)Math.Min(first + SlotsPerPage - 1, MaxSaveNumber);
-        for (ushort i = first; i <= last; i++)
+        foreach (var i in slots.Skip(_page * slotsPerPage).Take(slotsPerPage))
         {
             var filename = BuildSaveFilename(i);
             if (disk.FileExists(filename))
             {
-                using var s = AlbionSerdes.CreateReader(disk.OpenRead(filename));
-                var name = SavedGame.GetName(s) ?? "Invalid";
-                var text = $"{i,2}    {name}";
-                ushort slotNumber = i;
-                buttons.Add(new ConversationOption(new LiteralText(text), MaxSaveSlotWidth, null, () => PickSlot(slotNumber)));
+                buttons.Add(SaveSlots.IsAutomatic(i)
+                    ? BuildSlotButton(disk, i, " *", true)
+                    : BuildSlotButton(disk, i, $"{i,2}", ReadVar(V.Game.Ui.SaveDetails)));
             }
             else if (_showEmptySlots)
             {

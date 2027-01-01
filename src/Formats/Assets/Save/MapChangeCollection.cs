@@ -30,15 +30,10 @@ public class MapChangeCollection : List<MapChange>
 
     public void Update(MapId mapId, byte x, byte y, IconChangeType type, ChangeIconLayers layers, ushort value)
     {
-        foreach (var c in this)
-        {
-            if (c.MapId != mapId || c.X != x || c.Y != y || c.ChangeType != type)
-                continue;
-
-            c.Value = value;
-            c.Layers = layers;
-            return;
-        }
+        // The changes are replayed in this order when the map is loaded again, and blocks can overlap. So the new
+        // change has to go to the end like in the original (MAIN.EXE 0x20814): replacing the old one in place left
+        // a closed door below the two halves of the open one.
+        RemoveAll(c => c.MapId == mapId && c.X == x && c.Y == y && c.ChangeType == type && c.Layers == layers);
 
         // BUGFIX (#95): the first-time add previously omitted Value AND Layers, so a tile's first
         // persisted change recorded Value=0 / Layers=None. On reload/re-entry that replayed as a

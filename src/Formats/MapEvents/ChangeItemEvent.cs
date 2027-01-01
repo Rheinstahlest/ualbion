@@ -12,9 +12,9 @@ public class ChangeItemEvent : MapEvent, IDataChangeEvent
     public override MapEventType EventType => MapEventType.DataChange;
     public ChangeProperty ChangeProperty => ChangeProperty.Item;
     [EventPart("target")] public TargetId Target { get; private set; }
-    [EventPart("item")] public ItemId ItemId { get; private set; }
+    [EventPart("item")] public ItemId ItemId { get; set; }
     [EventPart("op")] public NumericOperation Operation { get; private set; }
-    [EventPart("amount", true, (ushort)0)] public ushort Amount { get; private set; }
+    [EventPart("amount", true, (ushort)0)] public ushort Amount { get; set; }
     [EventPart("random", true, false)] public bool IsRandom { get; private set; }
 
     ChangeItemEvent() { }

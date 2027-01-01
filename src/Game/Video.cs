@@ -66,8 +66,10 @@ public class Video : GameComponent
         if (!_looping && _player.Frame == _player.FrameCount - 2)
         {
             Info($"Vid {_id} complete");
-            Complete?.Invoke();
+            // First bring back the palette, because the new game may load its map right in the callback. Otherwise the old
+            // palette would replace the one of the map and nearly everything would be black.
             Remove();
+            Complete?.Invoke();
         }
         else
         {
@@ -76,6 +78,12 @@ public class Video : GameComponent
             {
                 _lastCycle = _player.Cycle;
                 CycleCompleted?.Invoke();
+
+                // The callback resumes the script waiting on `play n`. If its next event is stop_anim
+                // this video has just been removed, and raising anything further would crash the game
+                // (e.g. the fireball scene when fleeing the Toronto in part 2).
+                if (Exchange == null)
+                    return;
             }
 
             // Multi-scene FLICs (endgame montage etc.) carry palette chunks mid-stream; the
@@ -162,7 +170,8 @@ public class Video : GameComponent
     protected override void Unsubscribed()
     {
         base.Unsubscribed();
-        Raise(new LoadPaletteEvent(_previousPaletteId));
+        if (!_previousPaletteId.IsNone)
+            Raise(new LoadPaletteEvent(_previousPaletteId));
         FireEnded();
     }
 

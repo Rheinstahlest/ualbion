@@ -1,0 +1,10 @@
+[City]
+"Sehen Sie sich das an, Driscoll! Kein einziger Ziegel in der ganzen Stadt. Wenn ich das je aufschreibe, glaubt mir niemand ein Wort."
+[Ruins]
+"Als Kind durfte ich hier nicht her. Jetzt bin ich im Dienst hier. Meine Mutter wäre stolz, und sehr böse."
+[RuinsTom]
+"Dann erzählen wir es ihr einfach nicht."
+[Island]
+"So viele Menschen an einem Ort, und keiner von ihnen hat ein Trii. Woher wisst ihr eigentlich, was die anderen fühlen?"
+[Night]
+"Iskai sehen gut im Dunkeln. Seht mal, hier hat jemand drei Goldstücke verloren. Und hier auch. Wir sollten öfter nachts gehen."

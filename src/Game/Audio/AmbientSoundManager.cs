@@ -29,6 +29,10 @@ public sealed class AmbientSoundManager : GameComponent
     readonly Dictionary<int, Voice> _live = [];
     // Per-NPC previous tile, to detect "is moving this tick" (slot 1) and chase activity.
     readonly Dictionary<int, (ushort X, ushort Y)> _prevPos = [];
+    // Ticks since the last tile change. An NPC changes its tile only once per step, so without this the
+    // walking noise was started and stopped again for every single step.
+    readonly Dictionary<int, int> _ticksSinceMove = [];
+    const int MovementTimeout = 30;
     MapId _lastMap = MapId.None;
 
     static int Key(int npcIndex, int slot) => npcIndex * AmbientSoundSets.SlotCount + slot;
@@ -52,6 +56,7 @@ public sealed class AmbientSoundManager : GameComponent
             StopAll();
             _lastMap = state.MapId;
             _prevPos.Clear();
+            _ticksSinceMove.Clear();
         }
 
         for (int i = 0; i < state.Npcs.Count; i++)
@@ -71,7 +76,10 @@ public sealed class AmbientSoundManager : GameComponent
                 continue;
             }
 
-            bool moving = _prevPos.TryGetValue(i, out var prev) && (prev.X != npc.X || prev.Y != npc.Y);
+            bool changedTile = _prevPos.TryGetValue(i, out var prev) && (prev.X != npc.X || prev.Y != npc.Y);
+            int idleTicks = changedTile ? 0 : _ticksSinceMove.GetValueOrDefault(i, MovementTimeout) + 1;
+            _ticksSinceMove[i] = idleTicks;
+            bool moving = idleTicks < MovementTimeout;
             bool chasing = npc.MovementType == NpcMovement.ChaseParty && moving;
             bool wasChasing = _prevChasing.Contains(i);
 
@@ -124,7 +132,7 @@ public sealed class AmbientSoundManager : GameComponent
 
         _live[key] = new Voice { Slot = slot, X = x, Y = y };
         Raise(new StartAmbientLoopEvent(key, new SampleId(entry.SampleId), entry.EffectiveVolume / 100f,
-            looping: true, entry.EffectiveRadius, x, y));
+            entry.Loop, entry.EffectiveRadius, x, y));
     }
 
     void PlayOneShot(int npcIndex, int slot, ushort x, ushort y)
@@ -134,7 +142,7 @@ public sealed class AmbientSoundManager : GameComponent
         if (entry.IsEmpty)
             return;
         Raise(new StartAmbientLoopEvent(Key(npcIndex, slot), new SampleId(entry.SampleId),
-            entry.EffectiveVolume / 100f, looping: false, entry.EffectiveRadius, x, y));
+            entry.EffectiveVolume / 100f, 0, entry.EffectiveRadius, x, y));
     }
 
     void StopVoice(int npcIndex, int slot)

@@ -19,6 +19,8 @@ public class SettingsManager : GameComponent, ISettings
     const int ConfigVersion = 1;
     const string VarSetName = "Settings";
     const string UserPath = "$(CONFIG)/settings.json";
+    static readonly string[] RemovedOptions = ["Game.UI.ClassicMainMenu"]; // Can still be in the file of the player
+    const string BackupExtension = ".bak";
     VarSet _set = new(VarSetName);
     bool _dirty;
 
@@ -156,7 +158,7 @@ public class SettingsManager : GameComponent, ISettings
 
         if (disk.FileExists(path))
         {
-            _set = VarSetLoader.Load(VarSetName, path, disk, jsonUtil);
+            _set = LoadSet(path, disk, jsonUtil);
 
             // Note: If version doesn't match discard old config and go back to defaults.
             // This is just to clear out any bad entries from before the format was stabilised,
@@ -170,6 +172,9 @@ public class SettingsManager : GameComponent, ISettings
             else
                 _set.ClearValue(V.Game.Version.Key);
         }
+
+        foreach (var key in RemovedOptions)
+            _set.ClearValue(key);
 
         // The global mapping may be empty for unit tests that construct the asset system statically 
         if (AssetMapping.Global.IsEmpty)
@@ -187,11 +192,32 @@ public class SettingsManager : GameComponent, ISettings
         if (registry != null)
         {
             foreach (var key in _set.Keys)
-                if (!registry.IsVarRegistered(key))
+                if (!registry.IsVarRegistered(key) && !key.StartsWith("Mods.", StringComparison.Ordinal)) // Options of the mods, see Extension
                     Error($"Setting \"{key}\" has a value, but no Var has been registered with that key");
         }
         else
             Warn("No VarRegistry found, skipping var validation");
+    }
+
+    // A damaged file must not prevent the game from starting
+    VarSet LoadSet(string path, IFileSystem disk, IJsonUtil jsonUtil)
+    {
+        foreach (var file in new[] { path, path + BackupExtension })
+        {
+            try
+            {
+                if (disk.FileExists(file) && VarSetLoader.Load(VarSetName, file, disk, jsonUtil) is { } set)
+                    return set;
+            }
+            catch (Exception e) when (e is JsonException or IOException or InvalidOperationException or FormatException)
+            {
+                Error($"The settings in \"{file}\" are damaged: {e.Message}");
+            }
+        }
+
+        var empty = new VarSet(VarSetName);
+        empty.SetValue(V.Game.Version.Key, ConfigVersion);
+        return empty;
     }
 
     public void Save()
@@ -209,6 +235,8 @@ public class SettingsManager : GameComponent, ISettings
             disk.CreateDirectory(dir);
 
         V.Game.Version.Write(this, ConfigVersion);
+        if (disk.FileExists(path))
+            disk.WriteAllBytes(path + BackupExtension, disk.ReadAllBytes(path));
         VarSetLoader.Save(_set, path, disk, jsonUtil);
         _set.ClearValue(V.Game.Version.Key);
         _dirty = false;

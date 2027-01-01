@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using UAlbion.Api.Eventing;
+using UAlbion.Config;
 using UAlbion.Core.Events;
 using UAlbion.Formats.Assets;
 using UAlbion.Formats.MapEvents;
@@ -13,7 +14,11 @@ public class MainMenu : Dialog
 {
     public MainMenu() : base(DialogPositioning.Center)
     {
-        On<CloseWindowEvent>(_ => Raise(new PopSceneEvent()));
+        On<CloseWindowEvent>(_ =>
+        {
+            if (Resolve<IGameState>().Loaded) // After a defeat there is nothing to go back to
+                Raise(new PopSceneEvent());
+        });
     }
 
     protected override void Subscribed()
@@ -32,11 +37,16 @@ public class MainMenu : Dialog
             new Spacing(0, 2),
         };
 
-        if (state.Loaded)
-        {
+        // Not in the original: right after the start it goes on where the player has stopped
+        var newest = !state.Loaded && ReadVar(V.Game.Ui.ContinueButton)
+            ? SaveSlots.GetLastPlayed(Resolve<IPathResolver>())
+            : null;
 
+        if (state.Loaded || newest.HasValue)
+        {
+            IEvent action = newest.HasValue ? new LoadGameEvent(newest.Value) : new PopSceneEvent();
             elements.AddRange([
-                new Button(Base.SystemText.MainMenu_ContinueGame).OnClick(() => Raise(new PopSceneEvent())),
+                new Button(Base.SystemText.MainMenu_ContinueGame).OnClick(() => Raise(action)),
                 new Spacing(0, 4)
             ]);
         }
@@ -52,7 +62,10 @@ public class MainMenu : Dialog
         elements.AddRange([
             new Spacing(0,4),
             new Button(Base.SystemText.MainMenu_Options).OnClick(Options),
-            new Button("Extras").OnClick(Extras), // remake-only: opt-in enhancements
+            // Not in the original:
+            new Button("Graphics").OnClick(() => OpenExtras(ExtrasPage.Graphics)),
+            new Button("Quality of Life").OnClick(() => OpenExtras(ExtrasPage.QualityOfLife)),
+            new Button("Mods").OnClick(Mods), // things that change the game itself
             new Button(Base.SystemText.MainMenu_ViewIntro).OnClick(() => _ = PlayVideo(Base.Video.ApproachToAlbion)),
             new Button(Base.SystemText.MainMenu_Credits).OnClick(() => _ = PlayVideo(Base.Video.Endgame4)),
             new Spacing(0,3),
@@ -150,6 +163,9 @@ public class MainMenu : Dialog
         // the save must fire regardless.
         var exchange = Exchange;
         var name = await RaiseQueryA(new TextPromptEvent());
+        if (name == null) // Cancelled with Escape
+            return;
+
         if (string.IsNullOrWhiteSpace(name))
             name = $"Save {slot}";
 
@@ -166,9 +182,18 @@ public class MainMenu : Dialog
         Detach();
     }
 
-    void Extras()
+    void Mods()
     {
-        var extrasMenu = new ExtrasMenu();
+        var modsMenu = new ModsMenu();
+        var exchange = Exchange;
+        modsMenu.Closed += (_, _) => Attach(exchange);
+        Exchange.Attach(modsMenu);
+        Detach();
+    }
+
+    void OpenExtras(ExtrasPage page)
+    {
+        var extrasMenu = new ExtrasMenu(page);
         var exchange = Exchange;
         extrasMenu.Closed += (_, _) => Attach(exchange);
         Exchange.Attach(extrasMenu);

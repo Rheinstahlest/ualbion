@@ -1,10 +1,12 @@
 ﻿using System;
 using System.Numerics;
 using UAlbion.Core;
+using UAlbion.Core.Events;
 using UAlbion.Formats.Assets.Save;
 using UAlbion.Game.Events;
 using UAlbion.Game.Gui.Controls;
 using UAlbion.Game.Gui.Text;
+using UAlbion.Game.Scenes;
 using UAlbion.Game.State;
 using UAlbion.Game.Text;
 
@@ -13,17 +15,39 @@ namespace UAlbion.Game.Gui.Status;
 public class StatusBar : Dialog
 {
     const int MaxPortraits = SavedGame.MaxPartySize;
+    const float DescriptionDuration = 8; // seconds
     readonly UiSpriteElement _sprite;
     readonly StatusBarPortrait[] _portraits;
     readonly TextFilter _hoverSource = new(x => { x.Alignment = TextAlignment.Center; return true; });
     readonly TextFilter _descriptionSource = new(x => { x.Alignment = TextAlignment.Center; return true; });
     readonly FixedPosition _hoverTextContainer;
     readonly FixedPosition _descriptionTextContainer;
+    float _descriptionSeconds;
+    bool _isHidden; // behind a cutscene picture
 
     public StatusBar() : base(DialogPositioning.StatusBar)
     {
+        On<HideStatusBarEvent>(e => _isHidden = e.IsHidden);
         On<HoverTextEvent>(e => _hoverSource.Source = e.Source);
-        On<DescriptionTextEvent>(e => _descriptionSource.Source = e.Source);
+        On<DescriptionTextEvent>(e =>
+        {
+            _descriptionSource.Source = e.Source;
+            _descriptionSeconds = 0;
+        });
+        On<EngineUpdateEvent>(e =>
+        {
+            // The inventory, the fights and the map of the dungeons are made for the full size
+            var scene = TryResolve<ISceneManager>()?.ActiveSceneId;
+            Resolve<IGameWindow>().SetPartyBarScale(scene is SceneId.World2D or SceneId.World3D ? ReadVar(V.Game.Ui.PartyBarSize) / 100.0f : 1);
+
+            // In the original the messages disappear by themselves (MAIN.EXE 0x2f695, after 200 ticks)
+            if (_descriptionSource.Source == null || TryResolve<ISceneManager>()?.ActiveSceneId is SceneId.Combat)
+                return;
+
+            _descriptionSeconds += e.DeltaSeconds;
+            if (_descriptionSeconds >= DescriptionDuration)
+                _descriptionSource.Source = null;
+        });
 
         _sprite = AttachChild(new UiSpriteElement(Base.UiBackground.Slab));
         _sprite.SubId = 1;
@@ -82,14 +106,37 @@ public class StatusBar : Dialog
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (!extents.Contains((int)context.UiPosition.X, (int)context.UiPosition.Y))
+        if (_isHidden)
             return order;
 
-        int maxOrder = DoLayout(extents, order, context, SelectChild, true);
-        context.AddHit(order, this);
-        return maxOrder;
+        var window = Resolve<IGameWindow>();
+        var position = context.UiPosition;
+        window.IsPartyBar = true;
+        context.UiPosition = window.UiToPartyBar(position);
+        try
+        {
+            if (!extents.Contains((int)context.UiPosition.X, (int)context.UiPosition.Y))
+                return order;
+
+            int maxOrder = DoLayout(extents, order, context, SelectChild, true);
+            context.AddHit(order, this);
+            return maxOrder;
+        }
+        finally
+        {
+            context.UiPosition = position;
+            window.IsPartyBar = false;
+        }
     }
 
-    public override int Render(Rectangle extents, int order, LayoutNode parent) =>
-        DoLayout(extents, order, parent, RenderChildDelegate, false);
+    public override int Render(Rectangle extents, int order, LayoutNode parent)
+    {
+        if (_isHidden)
+            return order;
+
+        var window = Resolve<IGameWindow>();
+        window.IsPartyBar = true;
+        try { return DoLayout(extents, order, parent, RenderChildDelegate, false); }
+        finally { window.IsPartyBar = false; }
+    }
 }

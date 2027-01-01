@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Linq;
+using System.Collections.Generic;
 using System.Numerics;
 using UAlbion.Api;
 using UAlbion.Api.Eventing;
@@ -9,6 +9,7 @@ using UAlbion.Core.Events;
 using UAlbion.Formats;
 using UAlbion.Formats.Assets;
 using UAlbion.Formats.Assets.Maps;
+using UAlbion.Formats.Assets.Sheets;
 using UAlbion.Formats.Ids;
 using UAlbion.Formats.MapEvents;
 using UAlbion.Formats.ScriptEvents;
@@ -22,7 +23,10 @@ public class FlatMap : GameComponent, IMap
     readonly MapData2D _mapData;
     readonly Container _sceneObjects;
     LogicalMap2D _logicalMap;
+    readonly List<Action> _removePlayers = [];
     PartyCaterpillar _partyMovement;
+    bool _partyHidden;
+    int _partyJumps;
 
     public MapId MapId { get; }
     public MapType MapType => _logicalMap.UseSmallSprites ? MapType.TwoDOutdoors : MapType.TwoD;
@@ -37,14 +41,17 @@ public class FlatMap : GameComponent, IMap
         _mapData = mapData ?? throw new ArgumentNullException(nameof(mapData));
         _sceneObjects = new($"MapObjects_{mapId}");
 
-        On<PlayerEnteredTileEvent>(OnPlayerEnteredTile);
+        OnAsync<PlayerEnteredTileEvent>(OnPlayerEnteredTile);
+        On<PartyJumpEvent>(_ => _partyJumps++);
         On<NpcEnteredTileEvent>(OnNpcEnteredTile);
         On<ChangeIconEvent>(ChangeIcon);
-        OnAsync<MapInitEvent>(_ => FireEventChains(TriggerType.MapInit, true));
-        OnAsync<SlowClockEvent>(_ => FireEventChains(TriggerType.EveryStep, false));
+        OnAsync<MapInitEvent>(e => FireEventChains(TriggerType.MapInit, true, e.FromSavedGame));
+        OnAsync<MTickElapsedEvent>(_ => FireEventChains(TriggerType.EveryStep, false));
         OnAsync<HourElapsedEvent>(_ => FireEventChains(TriggerType.EveryHour, true));
         OnAsync<DayElapsedEvent>(_ => FireEventChains(TriggerType.EveryDay, true));
         On<PartyChangedEvent>(_ => RebuildPartyMembers());
+        On<PartyOffEvent>(_ => SetPartyHidden(true));
+        On<PartyOnEvent>(_ => SetPartyHidden(false));
         On<TriggerMapTileEvent>(TileTriggered);
         // On<UnloadMapEvent>(_ => Unload());
     }
@@ -80,6 +87,11 @@ public class FlatMap : GameComponent, IMap
 
         _sceneObjects.Add(renderable);
         _sceneObjects.Add(selector);
+        _sceneObjects.Add(new MapLights2D(_logicalMap, tileset, tileSize));
+        if (WaterMap.HasChannels(_logicalMap))
+            _sceneObjects.Add(new WaterWaves2D(_logicalMap, tileset, tileSize));
+        if (_logicalMap.UseSmallSprites)
+            _sceneObjects.Add(new CloudShadows2D(_logicalMap, tileSize));
 
         var movementSettings = _logicalMap.UseSmallSprites
             ? new MovementSettings(SmallSpriteAnimations.Frames)
@@ -123,11 +135,25 @@ public class FlatMap : GameComponent, IMap
         base.Unsubscribed();
     }
 
+    // party_off / party_on: cutscenes hide the party while NPCs stand in for it (MAIN.EXE 0x6bba3)
+    void SetPartyHidden(bool hidden)
+    {
+        if (_partyHidden == hidden || _logicalMap == null)
+            return;
+
+        _partyHidden = hidden;
+        RebuildPartyMembers();
+    }
+
     void RebuildPartyMembers()
     {
-        var existing = Children.Where(x => x is SmallPlayer or LargePlayer).ToList();
-        foreach (var player in existing)
-            player.Remove();
+        // The players are children of the scene objects, not of this map.
+        foreach (var remove in _removePlayers)
+            remove();
+        _removePlayers.Clear();
+
+        if (_partyHidden)
+            return;
 
         var state = Resolve<IGameState>();
 
@@ -142,17 +168,26 @@ public class FlatMap : GameComponent, IMap
             (Vector3, int) PositionFunc() => _partyMovement.GetPositionHistory(iCopy);
 
             if (_logicalMap.UseSmallSprites)
-                _sceneObjects.Add(new SmallPlayer(player.Id, PositionFunc, TileSize, _sceneObjects));
+            {
+                var small = new SmallPlayer(player.Id, PositionFunc, TileSize, _sceneObjects);
+                _sceneObjects.Add(small);
+                _removePlayers.Add(small.RemoveFromMap);
+            }
             else
-                _sceneObjects.Add(new LargePlayer(player.Id, PositionFunc, TileSize, _sceneObjects));
+            {
+                var large = new LargePlayer(player.Id, PositionFunc, TileSize, _sceneObjects);
+                _sceneObjects.Add(large);
+                _removePlayers.Add(large.RemoveFromMap);
+            }
 
             i++;
         }
     }
 
     // ReSharper disable once UnusedParameter.Local
-    async AlbionTask FireEventChains(TriggerType type, bool log)
+    async AlbionTask FireEventChains(TriggerType type, bool log, bool onlySounds = false)
     {
+        var exchange = Exchange; // Still needed if an event leads to another map and this one is removed
         var zones = ZoneListPool.Shared.Borrow();
         _logicalMap.GetZonesOfType(zones, type.ToBitField());
 
@@ -170,6 +205,9 @@ public class FlatMap : GameComponent, IMap
                 if (zone.EventIndex == EventNode.UnusedEventId)
                     continue;
 
+                if (onlySounds && !MapInitSounds.IsOnlySound(zone.Node))
+                    continue;
+
                 await RaiseA(
                     new TriggerChainEvent(
                         _logicalMap.EventSet,
@@ -177,13 +215,17 @@ public class FlatMap : GameComponent, IMap
                         new EventSource(_mapData.Id, type, zone.X, zone.Y)
                     )
                 );
+
+                // The original doesn't run the rest if the map has changed (MAIN.EXE 0x326fe)
+                if (Exchange == null)
+                    break;
             }
 
-            if (!log)
-                Raise(new SetLogLevelEvent(LogLevel.Info));
         }
         finally
         {
+            if (!log)
+                exchange?.Raise(new SetLogLevelEvent(LogLevel.Info), this);
             ZoneListPool.Shared.Return(zones);
         }
     }
@@ -197,21 +239,40 @@ public class FlatMap : GameComponent, IMap
         if ((zone.Trigger & TriggerTypes.Npc) == 0)
             return;
 
-        var source = new EventSource(_mapData.Id, TriggerType.Npc, zone.X, zone.Y);
+        if (e.NpcNum >= _mapData.Npcs.Count || !_mapData.Npcs[e.NpcNum].TriggersZones)
+            return;
+
+        var source = new EventSource(_mapData.Id, TriggerType.Npc, zone.X, zone.Y) { NpcNum = e.NpcNum };
         Raise(new TriggerChainEvent(_logicalMap.EventSet, zone.EventIndex, source));
     }
 
-    void OnPlayerEnteredTile(PlayerEnteredTileEvent e)
+    async AlbionTask OnPlayerEnteredTile(PlayerEnteredTileEvent e)
     {
-        var zone = _logicalMap.GetOffsetZone(e.X, e.Y);
-        if (zone?.Node == null)
+        int jumps = _partyJumps;
+        await TriggerNormal(e.X, e.Y);
+
+        // On the maps with large figures the party is two tiles wide. The original triggers the second tile too, unless the
+        // events of the first one have moved the party or have put its leader out of action (MAIN.EXE 0x128e6).
+        if (!IsSubscribed || _logicalMap.UseSmallSprites || jumps != _partyJumps || e.X + 1 >= _logicalMap.Width)
             return;
 
-        if ((zone.Trigger & TriggerTypes.Normal) == 0)
-            return;
+        const PlayerConditions mask = PlayerConditions.Unconscious | PlayerConditions.Paralysed | PlayerConditions.Fleeing | PlayerConditions.Asleep;
+        if (((TryResolve<IParty>()?.Leader?.Effective?.Combat?.Conditions ?? 0) & mask) == 0)
+            await TriggerNormal(e.X + 1, e.Y);
+    }
+
+    AlbionTask TriggerNormal(int x, int y)
+    {
+        var zone = _logicalMap.GetOffsetZone(x, y);
+        if (zone?.Node == null || (zone.Trigger & TriggerTypes.Normal) == 0)
+            return AlbionTask.CompletedTask;
+
+        // Checked again when it is run, but this is asked with every tick of the clock and would fill the log
+        if (Resolve<IGameState>().IsChainDisabled(_mapData.Id, _mapData.GetChainForEvent(zone.EventIndex)))
+            return AlbionTask.CompletedTask;
 
         var source = new EventSource(_mapData.Id, TriggerType.Normal, zone.X, zone.Y);
-        Raise(new TriggerChainEvent(_mapData, zone.EventIndex, source));
+        return RaiseA(new TriggerChainEvent(_mapData, zone.EventIndex, source));
     }
 
     void TileTriggered(TriggerMapTileEvent e)
@@ -225,7 +286,10 @@ public class FlatMap : GameComponent, IMap
         AssetId sourceId = _mapData.Id;
         if (e.Type == TriggerType.UseItem)
         {
-            var held = TryResolve<UAlbion.Game.State.Player.IInventoryManager>()?.ItemInHand.Item ?? AssetId.None;
+            AssetId held = e.UsedItem.IsNone
+                ? TryResolve<UAlbion.Game.State.Player.IInventoryManager>()?.ItemInHand.Item ?? AssetId.None
+                : e.UsedItem;
+
             if (!held.IsNone)
                 sourceId = held;
         }
@@ -241,7 +305,8 @@ public class FlatMap : GameComponent, IMap
         bool relative = e.Scope is EventScope.RelPerm or EventScope.RelTemp;
         bool temp = e.Scope is EventScope.AbsTemp or EventScope.RelTemp;
 
-        if (relative && context.Source.AssetId.Type != AssetType.Map)
+        // If an item was used on the tile then the source is that item, but it still has the coordinates of the tile
+        if (relative && context.Source.AssetId.Type != AssetType.Map && context.Source.Trigger != TriggerType.UseItem)
         {
             ApiUtil.Assert($"Event {e} must be triggered from a map event if using relative coordinates");
             return;

@@ -57,6 +57,14 @@ layout(set = 2, binding = 0) uniform Properties {
     float uYScale;
     vec4 uFog;
     vec4 uShade;
+    vec4 uFigure0;
+    vec4 uFigure1;
+    vec4 uFigure2;
+    vec4 uFigure3;
+    vec4 uFigure4;
+    vec4 uFigure5;
+    vec4 uFigure6;
+    vec4 uFigure7;
 };
 
 // UAlbion.Core.Veldrid.Vertex3DTextured
@@ -67,10 +75,13 @@ layout(location = 1) in vec2 iTexCoords;
 layout(location = 2) in uint iTextures;
 layout(location = 3) in vec2 iWallSize;
 layout(location = 4) in uint iFlags;
+layout(location = 5) in uint iIndex;
 
 // UAlbion.Core.Veldrid.Etm.EtmIntermediate
 layout(location = 0) out vec2 oTexCoords;
 layout(location = 1) out flat uint oTextures;
 layout(location = 2) out flat uint oFlags;
 layout(location = 3) out float oViewDepth;
+layout(location = 4) out vec3 oLocal;
+layout(location = 5) out vec3 oRelative;
 

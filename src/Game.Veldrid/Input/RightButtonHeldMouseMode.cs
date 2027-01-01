@@ -59,7 +59,9 @@ public class RightButtonHeldMouseMode : Component
         if (_hits.Count == 0)
             return;
 
-        if (e.CheckMouse(MouseButton.Right, false))
+        // With a very short click the button is already up again before this mode gets its first event
+        bool isReleased = e.CheckMouse(MouseButton.Right, false) || e.Snapshot != null && !e.IsMouseDown(MouseButton.Right);
+        if (isReleased)
             ShowContextMenu(_hits);
         else
             UpdateCursorPosition(_hits);

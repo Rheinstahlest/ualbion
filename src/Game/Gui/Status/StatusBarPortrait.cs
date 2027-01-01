@@ -1,3 +1,5 @@
+using UAlbion.Game.Gui.Text;
+using UAlbion.Game.Combat;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -16,45 +18,75 @@ using UAlbion.Game.State;
 using UAlbion.Game.State.Player;
 using UAlbion.Game.Text;
 
+using UAlbion.Formats.Assets.Sheets;
+
 namespace UAlbion.Game.Gui.Status;
 
 public class StatusBarPortrait : UiElement
 {
-    // Any of these on a member flashes the portrait effect overlay (CoreGfx.CharEffect1-3),
-    // the original's at-a-glance "this character is afflicted" warning.
-    const UAlbion.Formats.Assets.Sheets.PlayerConditions VisibleConditions =
-        (UAlbion.Formats.Assets.Sheets.PlayerConditions)0xFFF;
-
     readonly UiSpriteElement _portrait;
     readonly UiSpriteElement _conditionEffect;
     readonly StatusBarHealthBar _health;
     readonly StatusBarHealthBar _mana;
     readonly int _order;
     bool _isClickTimerPending;
-    int _effectFrame;
+    static StatusBarPortrait _hoveredPortrait;
+
+    const float HitDuration = 0.7f; // seconds
+    readonly UiSpriteElement _hit;
+    readonly SimpleText _hitText;
+    float _hitSeconds;
+    bool _isActing;
+    readonly SimpleText _life; // Option, not in the original
 
     public StatusBarPortrait(int order)
     {
         _order = order;
         _portrait = AttachChild(new UiSpriteElement(Base.Portrait.Tom));
-        _conditionEffect = AttachChild(new UiSpriteElement((SpriteId)Base.CoreGfx.CharEffect1) { IsActive = false });
+        _conditionEffect = AttachChild(new UiSpriteElement((SpriteId)Base.CoreGfx.CharEffect3) { IsActive = false });
+        _hit = AttachChild(new UiSpriteElement((SpriteId)Base.CoreGfx.CharEffect1) { IsActive = false });
+        _hitText = AttachChild(new SimpleText(string.Empty).Center());
+        _hitText.IsActive = false;
+        _life = AttachChild(new SimpleText(string.Empty).Center());
+        _life.IsActive = false;
         _health = AttachChild(new StatusBarHealthBar(order, true));
         _mana = AttachChild(new StatusBarHealthBar(order, false));
 
         On<PartyChangedEvent>(_ => { LoadSprite(); UpdateConditionEffect(); }); // refresh the overlay on swap/load too
         On<SlowClockEvent>(_ => UpdateConditionEffect());
+        On<CombatPortraitEvent>(OnCombatPortrait);
+        On<CombatActorEvent>(e =>
+        {
+            bool isActing = ReadVar(V.Game.Ui.ShowFighter) && PartyMember is { } member && member.SheetId == e.Actor;
+            if (isActing != _isActing)
+                _portrait.Flags = isActing ? SpriteFlags.Highlight : 0;
+            _isActing = isActing;
+        });
+        On<EngineUpdateEvent>(e =>
+        {
+            UpdateHit(e.DeltaSeconds);
+            UpdateLife();
+            UpdateConditionEffect(); // The slow clock doesn't run in fights and menus
+        });
         On<UiLeftClickEvent>(OnClick);
         On<UiRightClickEvent>(OnRightClick);
         On<HoverEvent>(Hover);
         On<BlurEvent>(_ =>
         {
             _portrait.Flags = 0;
+            if (_hoveredPortrait != this) // The next portrait already shows its name
+                return;
+
+            _hoveredPortrait = null;
             Raise(new HoverTextEvent(null));
         });
     }
 
     void OnRightClick(UiRightClickEvent e)
     {
+        if (TryResolve<Text.IConversationManager>()?.Conversation != null)
+            return;
+
         var member = PartyMember;
         if (member == null)
             return;
@@ -131,10 +163,12 @@ public class StatusBarPortrait : UiElement
 
         bool highlighted = member.Id == party.Leader.Id;
         int maxOrder = order;
-        var portraitExtents = new Rectangle(extents.X, extents.Y + (highlighted ? 0 : 3), extents.Width, extents.Height - 6);
+        var portraitExtents = new Rectangle(extents.X, extents.Y + (_isActing ? -3 : highlighted ? 0 : 3), extents.Width, extents.Height - 6);
 
-        var centreX = (portraitExtents.Left + portraitExtents.Right) / 2;
-        var centreY = (portraitExtents.Top + portraitExtents.Bottom) / 2;
+        var centre = Resolve<IGameWindow>().PartyBarToUi(new Vector2( // Items fly to this place, also if the bar is smaller
+            (portraitExtents.Left + portraitExtents.Right) / 2,
+            (portraitExtents.Top + portraitExtents.Bottom) / 2));
+        int centreX = (int)centre.X, centreY = (int)centre.Y;
         if ((int)PartyMember.StatusBarUiPosition.X != centreX || 
             (int)PartyMember.StatusBarUiPosition.Y != centreY)
         {
@@ -143,7 +177,15 @@ public class StatusBarPortrait : UiElement
 
         maxOrder = Math.Max(maxOrder, func(_portrait, portraitExtents, order, context));
         if (_conditionEffect.IsActive)
-            maxOrder = Math.Max(maxOrder, func(_conditionEffect, portraitExtents, order + 1, context));
+            maxOrder = Math.Max(maxOrder, func(_conditionEffect, new Rectangle(portraitExtents.X + 14, portraitExtents.Y + 11, 14, 13), order + 1, context));
+        if (_life.IsActive)
+            maxOrder = Math.Max(maxOrder, func(_life, new Rectangle(portraitExtents.X, portraitExtents.Bottom - 10, portraitExtents.Width, 10), order + 2, context));
+        if (_hit.IsActive)
+        {
+            maxOrder = Math.Max(maxOrder, func(_hit, new Rectangle(extents.X - 1, extents.Y + 2, 32, 32), order + 10, context));
+            maxOrder = Math.Max(maxOrder, func(_hitText, new Rectangle(extents.X - 3, extents.Y + 16, 32, 10), order + 11, context));
+        }
+
         maxOrder = Math.Max(maxOrder, func(_health, new Rectangle(
                 extents.X + 5,
                 extents.Y + extents.Height - 7,
@@ -172,43 +214,74 @@ public class StatusBarPortrait : UiElement
             _portrait.Id = portraitId.Value;
     }
 
-    // Portrait status effect. The three CharEffect sprites are DISTINCT status images
-    // (damage burst / dead face / burst variant), not frames of one animation — cycling
-    // them for any affliction produced a garish burst→deadface→burst slideshow over the
-    // portraits (user-reported). Vanilla shows the dead face STATICALLY while a member is
-    // down; other afflictions get a brief warning pulse, not a constant slideshow.
-    // PLACEHOLDER: RE the original status-bar draw for the exact per-condition sprite/timing.
+    // Like in the original every condition (exhausted, poisoned, unconscious...) puts a small face with crosses for eyes
+    // onto the portrait (MAIN.EXE 0x2ea28).
     void UpdateConditionEffect()
     {
-        var conditions = PartyMember?.Apparent?.Combat?.Conditions
-                         ?? UAlbion.Formats.Assets.Sheets.PlayerConditions.None;
-        bool afflicted = (conditions & VisibleConditions) != 0;
-        if (!afflicted || !_portrait.IsActive)
-        {
-            _conditionEffect.IsActive = false;
-            return;
-        }
+        var conditions = PartyMember?.Apparent?.Combat?.Conditions ?? UAlbion.Formats.Assets.Sheets.PlayerConditions.None;
+        _conditionEffect.IsActive = _portrait.IsActive && conditions != UAlbion.Formats.Assets.Sheets.PlayerConditions.None;
+    }
 
-        if ((conditions & UAlbion.Formats.Assets.Sheets.PlayerConditions.Unconscious) != 0)
-        {
-            // Down: the dead-face replaces the portrait statically.
-            _conditionEffect.IsActive = true;
-            _conditionEffect.Id = (SpriteId)Base.CoreGfx.CharEffect3;
+    // In a fight the lost life points are shown on a star over the portrait for a moment (MAIN.EXE 0x2ed69)
+    void OnCombatPortrait(CombatPortraitEvent e)
+    {
+        if (PartyMember?.SheetId != e.Member)
             return;
-        }
 
-        // Conscious afflictions (drunk, poisoned, blind, ...) get NO portrait effect —
-        // the vanilla status bar only replaces the face when a member is down; other
-        // conditions are read on the character sheet. (An earlier "warning pulse" flashed
-        // the damage-burst sprite over drunk characters — user-reported as wrong.)
-        // PLACEHOLDER: if RE of the original status-bar draw shows a per-condition
-        // effect, restore it with the correct sprite + timing.
-        _conditionEffect.IsActive = false;
+        _hit.Id = e.Heal ? Base.CoreGfx.CharEffect2 : Base.CoreGfx.CharEffect1;
+        _hitText.Text = e.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        _hit.IsActive = true;
+        _hitText.IsActive = true;
+        _hitSeconds = HitDuration;
+    }
+
+    void UpdateLife()
+    {
+        var member = PartyMember;
+        _life.IsActive = member != null && !_hit.IsActive && ReadVar(V.Game.Ui.LifeAsNumbers);
+        if (!_life.IsActive)
+            return;
+
+        var text = member.Apparent.Combat.LifePoints.Current.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (_life.Text != text)
+            _life.Text = text;
+    }
+
+    void UpdateHit(float deltaSeconds)
+    {
+        if (!_hit.IsActive)
+            return;
+
+        _hitSeconds -= deltaSeconds;
+        if (_hitSeconds > 0)
+            return;
+
+        _hit.IsActive = false;
+        _hitText.IsActive = false;
+    }
+
+    // Unconscious, paralysed, fleeing, panicking, asleep and insane members can't lead the party (MAIN.EXE 0x35603)
+    const PlayerConditions CannotLead = (PlayerConditions)0x731;
+
+    void MakeLeader()
+    {
+        if (PartyMember is not { } member || ((member.Effective?.Combat?.Conditions ?? 0) & CannotLead) != 0)
+            return;
+
+        if (TryResolve<Text.IConversationManager>()?.Conversation is { } conversation)
+            conversation.ChangeSpeaker(member.Id);
+        else
+            Raise(new SetPartyLeaderEvent(member.Id, 3, 0)); // unk2/3 are engine-ignored (RE 5D)
     }
 
     void OnClick(UiLeftClickEvent e)
     {
         e.Propagating = false;
+        if (TryResolve<Text.IConversationManager>()?.Conversation != null)
+        {
+            MakeLeader();
+            return;
+        }
 
         if (_isClickTimerPending) // If they double-clicked...
         {
@@ -241,15 +314,14 @@ public class StatusBarPortrait : UiElement
             return;
         }
 
-        var memberId = PartyMember?.Id;
-        if (memberId.HasValue)
-            Raise(new SetPartyLeaderEvent(memberId.Value, 3, 0)); // unk2/3 are engine-ignored (RE 5D)
+        MakeLeader();
     }
 
     void Hover(HoverEvent e)
     {
         e.Propagating = false;
         _portrait.Flags = SpriteFlags.Highlight;
+        _hoveredPortrait = this;
         var member = PartyMember;
         if (member == null)
             return;
@@ -266,7 +338,7 @@ public class StatusBarPortrait : UiElement
                 var item = Assets.LoadItem(inventoryManager.ItemInHand.Item);
                 text = tf.Format(
                     Base.SystemText.PartyPortrait_GiveXToX,
-                    item.Name,
+                    Assets.LoadStringSafe(item.Name),
                     member.Apparent.GetName(ReadVar(V.User.Gameplay.Language)));
                 break;
             }

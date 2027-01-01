@@ -160,7 +160,6 @@ public class SavedGame
         if (mapId.IsNone)
             mapId = MapId;
 
-        // TODO: Check for possible off-by-one
         return npcNumber is < 0 or >= NpcCountPerMap
                || mapId.Id is < 0 or >= MapCount
                || _removedNpcs.GetFlag(mapId, npcNumber);
@@ -182,7 +181,6 @@ public class SavedGame
         if (mapId.IsNone)
             mapId = MapId;
 
-        // TODO: Check for possible off-by-one
         return chainNumber is < 0 or >= ChainCountPerMap
                || mapId.Id is < 0 or >= MapCount
                || _disabledChains.GetFlag(mapId, chainNumber);
@@ -200,6 +198,13 @@ public class SavedGame
             return;
 
         _disabledChains.SetFlag(mapId, chainNumber, isDisabled);
+    }
+
+    /// <summary>For games that were saved by older versions, see <see cref="FlagSet.MoveToPreviousMap"/></summary>
+    public void ConvertOldMapFlags()
+    {
+        _removedNpcs.MoveToPreviousMap();
+        _disabledChains.MoveToPreviousMap();
     }
 
     public bool IsChestOpen(ChestId id) => id.Id is < 0 or >= ChestCount || _unlockedChests.GetFlag(id.Id);

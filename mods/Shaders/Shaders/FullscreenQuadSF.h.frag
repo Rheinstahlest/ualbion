@@ -9,10 +9,26 @@ layout(set = 0, binding = 1) uniform texture2D uTexture; //!
 layout(set = 0, binding = 2) uniform _Uniform {
     vec4 uRect;
     float uGamma;
-    float _pad0;
-    float _pad1;
-    float _pad2;
+    float uEffects;
+    float uSeconds;
+    float uNight;
+    vec4 uSize;
+    vec4 uWorld;
+    vec4 uLens;
+    vec4 uAmounts;
+    vec4 uFire0;
+    vec4 uFire1;
+    vec4 uFire2;
+    vec4 uFire3;
+    vec4 uFire4;
+    vec4 uFire5;
+    vec4 uLightArea;
+    vec4 uLightInfo;
+    vec4 uDepthInfo;
 };
+layout(set = 0, binding = 3) uniform texture2D uLight; //!
+layout(set = 0, binding = 4) uniform texture2D uBloom; //!
+layout(set = 0, binding = 5) uniform texture2D uDepth; //!
 
 // UAlbion.Core.Veldrid.FullscreenQuadIntermediate
 layout(location = 0) in vec2 iNormCoords;

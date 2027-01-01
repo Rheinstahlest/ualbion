@@ -53,6 +53,11 @@ public static class EffectiveSheetCalculator
             Monster = sheet.Monster?.DeepClone()
         };
 
+        // The original never reads these two values of the character (sheet+0xD8 and +0xDC), only the base values and
+        // the items count (MAIN.EXE 0x37455 and 0x37520). E.g. Tom has 25 here, with which hardly any monster could hurt him.
+        effective.Combat.BonusDefense = 0;
+        effective.Combat.BonusAttack = 0;
+
         ApplyWieldedItems(effective, getItem);
         CalculateTotalWeight(effective, config, getItem);
 

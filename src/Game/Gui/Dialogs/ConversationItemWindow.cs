@@ -63,7 +63,7 @@ public class ConversationItemWindow : ModalDialog
 
         if (buttons.Count > 0)
         {
-            elements.Add(new GroupingFrame(new VerticalStacker(buttons)));
+            elements.Add(new GroupingFrame(new PagedList(buttons)));
             elements.Add(new Spacing(0, 3));
         }
 

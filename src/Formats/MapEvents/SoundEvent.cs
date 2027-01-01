@@ -12,9 +12,9 @@ public class SoundEvent : MapEvent, ISoundEvent
     SoundEvent() { }
     public SoundEvent(
         SampleId soundId,
+        byte unk3,
         byte volume,
         byte restartProbability,
-        byte unk3,
         ushort frequencyOverride,
         SoundMode mode)
     {
@@ -45,9 +45,10 @@ public class SoundEvent : MapEvent, ISoundEvent
     }
 
     [EventPart("sound")] public SampleId SoundId { get; private set; } // [0..78], 153
-    [EventPart("vol")] public byte Volume { get; private set; } // [0..150]
-    [EventPart("restart_prob")] public byte RestartProbability { get; private set; } // [0..100]
-    [EventPart("unk3")] public byte Unk3 { get; private set; } // [0..100] (multiples of 5)
+    // The order matters, the scripts of the original use it too: e.g. "sound 54 80 50 0 18000" = priority 80, volume 50
+    [EventPart("unk3")] public byte Unk3 { get; private set; } // [0..100] (multiples of 5), the priority
+    [EventPart("vol")] public byte Volume { get; private set; } // [0..150], 0 = 100. 127 is the maximum.
+    [EventPart("restart_prob")] public byte RestartProbability { get; private set; } // [0..100], loops: 100 = endless, otherwise restarted at random. One-shots: random variation of the volume.
     [EventPart("freq")] public ushort FrequencyOverride { get; private set; } // 0,8, [5..22]*1000
     [EventPart("mode", true, SoundMode.GlobalOneShot)] public SoundMode Mode { get; private set; }
 
@@ -64,17 +65,17 @@ public class SoundEvent : MapEvent, ISoundEvent
 [Event("sound_effect", "Play a sound sample")] // USED IN SCRIPT
 public class SoundEffectEvent(
     SampleId soundId,
+    byte unk3,
     byte volume,
     byte restartProbability,
-    byte unk3,
     ushort frequencyOverride,
     SoundMode mode)
     : Event, ISoundEvent
 {
     [EventPart("sound")] public SampleId SoundId { get; } = soundId; // [0..78], 153
+    [EventPart("unk3")] public byte Unk3 { get; } = unk3; // [0..100] (multiples of 5)
     [EventPart("vol")] public byte Volume { get; } = volume; // [0..150]
     [EventPart("restart_prob")] public byte RestartProbability { get; } = restartProbability; // [0..100]
-    [EventPart("unk3")] public byte Unk3 { get; } = unk3; // [0..100] (multiples of 5)
     [EventPart("freq")] public ushort FrequencyOverride { get; } = frequencyOverride; // 0,8, [5..22]*1000
     [EventPart("mode", true, SoundMode.GlobalOneShot)] public SoundMode Mode { get; } = mode;
 }

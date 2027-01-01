@@ -41,7 +41,7 @@ public class ModifyGoldEvent : ModifyEvent
     }
 
     [EventPart("op")] public NumericOperation Operation { get; private set; }
-    [EventPart("amount")] public ushort Amount { get; private set; }
+    [EventPart("amount")] public ushort Amount { get; set; }
     [EventPart("unk3", true, (byte)0)] public byte Unk3 { get; private set; }
     public override ModifyType SubType => ModifyType.PartyGold;
 }

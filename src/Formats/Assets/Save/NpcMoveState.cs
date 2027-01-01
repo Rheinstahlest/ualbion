@@ -50,7 +50,7 @@ public class NpcMoveState
         Angle1 = 0;
         X2 = 0;
         Y2 = 0;
-        Direction = Direction.East;
+        Direction = Direction.South; // MAIN.EXE 0x3f602: everybody faces the player until they start to move
         UnkE = 0;
         Unk10 = 0;
         Unk12 = 0;

@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using UAlbion.Api.Visual;
 using UAlbion.Core;
@@ -46,8 +47,11 @@ public class TextManager : GameServiceComponent<ITextManager>, ITextManager
                 offset++;
         }
 
-        return new Vector2(offset + 1, font.Definition.LineHeight + 1); // +1 for the drop shadow
+        return GetSize(offset, font, block);
     }
+
+    static Vector2 GetSize(int offset, MetaFont font, TextBlock block) => // +1 for the drop shadow
+        new(MathF.Ceiling(offset * block.Scale) + (block.IsJoined ? 0 : 1), MathF.Ceiling(font.Definition.LineHeight * block.Scale) + 1);
 
     public PositionedSpriteBatch BuildRenderable(TextBlock block, DrawLayer layer, Rectangle? scissorRegion, object caller)
     {
@@ -95,9 +99,9 @@ public class TextManager : GameServiceComponent<ITextManager>, ITextManager
                 // Adjust texture coordinates slightly to avoid bleeding
                 // var texOffset = subImage.TexOffset.Y + 0.1f / font.Height;
 
-                var normPosition = window.UiToNormRelative(offset, 0);
+                var normPosition = window.UiToNormRelative(new Vector2(offset * block.Scale, 0));
                 var baseInstance = new SpriteInfo(SpriteFlags.TopLeft, new Vector3(normPosition, 0),
-                    window.UiToNormRelative(subImage.Size), subImage);
+                    window.UiToNormRelative(subImage.Size * block.Scale), subImage);
 
                 instances[n] = baseInstance;
                 instances[n + 1] = baseInstance;
@@ -127,22 +131,32 @@ public class TextManager : GameServiceComponent<ITextManager>, ITextManager
         }
         finally { lease.Unlock(lockWasTaken); }
 
-        var size = new Vector2(offset + 1, font.Definition.LineHeight + 1); // +1 for the drop shadow
-        return new PositionedSpriteBatch(lease, size);
+        return new PositionedSpriteBatch(lease, GetSize(offset, font, block));
     }
 
     public IEnumerable<TextBlock> SplitBlocksToSingleWords(IEnumerable<TextBlock> blocks)
     {
         ArgumentNullException.ThrowIfNull(blocks);
-        foreach (var block in blocks)
+        var list = blocks.ToList();
+        for (int i = 0; i < list.Count; i++)
         {
+            var block = list[i];
             if ((block.ArrangementFlags & TextArrangementFlags.NoWrap) != 0)
             {
                 yield return block;
                 continue;
             }
 
-            var parts = block.Text.Trim().Split(' ');
+            // Spaces between two styles or colours of the same line are kept, e.g. "We are {FAT}DEAD"
+            var text = block.Text;
+            if (i == 0 || (block.ArrangementFlags & TextArrangementFlags.ForceNewLine) != 0)
+                text = text.TrimStart();
+            if (i == list.Count - 1 || (list[i + 1].ArrangementFlags & TextArrangementFlags.ForceNewLine) != 0)
+                text = text.TrimEnd();
+            if (string.IsNullOrWhiteSpace(text) && text.Length > 0)
+                text = " ";
+
+            var parts = text.Split(' ');
             bool first = true;
             foreach (var part in parts)
             {

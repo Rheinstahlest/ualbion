@@ -1,4 +1,5 @@
-﻿using System;
+﻿using UAlbion.Game.Text;
+using System;
 using UAlbion.Api.Eventing;
 using UAlbion.Config;
 using UAlbion.Formats;
@@ -24,7 +25,11 @@ public class SheetApplier : Component
 
     // Failed changes (e.g. paying gold you don't have) fail the event chain's branch
     // result, mirroring fcn.00031699 clearing the event's success bit.
-    static void SetLastResult(bool result) => ((EventContext)Context).LastEventResult = result;
+    static void SetLastResult(bool result)
+    {
+        if (Context is EventContext context)
+            context.LastEventResult = result;
+    }
 
     public void Apply(IDataChangeEvent e, CharacterSheet sheet)
     {
@@ -33,8 +38,13 @@ public class SheetApplier : Component
 
         switch (e)
         {
-            case ChangeEventSetEvent esetEvent: sheet.EventSetId = esetEvent.EventSet; break;
-            case ChangeWordSetEvent wordEvent:  sheet.WordSetId  = wordEvent.WordSet; break;
+            // The number of the new set is in the amount field, all 76 events of the game are like this
+            case ChangeEventSetEvent esetEvent:
+                sheet.EventSetId = esetEvent.Amount != 0 ? new EventSetId(AssetType.EventSet, esetEvent.Amount) : esetEvent.EventSet;
+                break;
+            case ChangeWordSetEvent wordEvent:
+                sheet.WordSetId = wordEvent.Amount != 0 ? new EventSetId(AssetType.EventSet, wordEvent.Amount) : wordEvent.WordSet;
+                break;
             case ChangeAttributeEvent attribEvent:  ApplyAttribute(sheet, attribEvent); break;
             case ChangeSkillEvent skillEvent:       ApplySkill(sheet, skillEvent); break;
             case ChangeLanguageEvent languageEvent: ApplyLanguage(sheet, languageEvent); break;
@@ -45,7 +55,8 @@ public class SheetApplier : Component
             default: throw new ArgumentOutOfRangeException(nameof(e));
         }
 
-        Raise(new InventoryChangedEvent(new InventoryId(sheet.Id)));
+        if (sheet.Id.Type == AssetType.PartySheet) // Other people have no inventory of their own
+            Raise(new InventoryChangedEvent(new InventoryId(sheet.Id)));
         Raise(new SheetChangedEvent(sheet.Id));
     }
 
@@ -168,12 +179,13 @@ public class SheetApplier : Component
                 byte charges = 0;
                 if (itemEvent.ItemId.Type == AssetType.Item)
                     charges = TryResolve<IAssetManager>()?.LoadItem(itemEvent.ItemId)?.Charges ?? 0;
-                invManager.TryGiveItems(inventoryId, new ItemSlot(default) { Item = itemEvent.ItemId, Amount = amount, Charges = charges }, amount);
+                SetLastResult(invManager.TryGiveItems(inventoryId, new ItemSlot(default) { Item = itemEvent.ItemId, Amount = amount, Charges = charges }, amount) >= amount);
                 break;
             }
             case NumericOperation.SubtractAmount:
             case NumericOperation.SubtractPercentage:
-                invManager.TryTakeItems(inventoryId, null, itemEvent.ItemId, amount);
+                // "No more Triifalai seeds" etc.
+                SetLastResult(invManager.TryTakeItems(inventoryId, null, itemEvent.ItemId, amount) >= amount);
                 break;
             default:
                 Info($"ChangeItemEvent {itemEvent.Operation} on {itemEvent.ItemId} not yet handled");
@@ -383,6 +395,7 @@ public class SheetApplier : Component
     void ExperienceChecks(CharacterSheet sheet)
     {
         const int MaxLevel = 50; // the original's level cap
+        int oldLevel = sheet.Level;
         while (sheet.Level < MaxLevel && sheet.Combat.ExperiencePoints >= XpForNextLevel(sheet.Level, sheet.PlayerClass))
         {
             sheet.Level++;
@@ -390,6 +403,35 @@ public class SheetApplier : Component
             Raise(new SheetChangedEvent(sheet.Id));
             Info($"{sheet.Id} levelled up to {sheet.Level} (XP {sheet.Combat.ExperiencePoints})");
         }
+
+        if (sheet.Level > oldLevel && sheet.Id.Type == AssetType.PartySheet)
+            ShowLevelUp(sheet, sheet.Level - oldLevel, sheet.Level >= MaxLevel);
+    }
+
+    /// <summary>
+    /// "X has reached level N!" with the new values (MAIN.EXE 0x37c22). Several levels at once are only one message.
+    /// </summary>
+    void ShowLevelUp(CharacterSheet sheet, int levels, bool isMaximum)
+    {
+        var tf = TryResolve<ITextFormatter>();
+        if (tf == null)
+            return;
+
+        var name = sheet.GetName(ReadVar(V.User.Gameplay.Language));
+        int lifePoints = sheet.Combat.LifePoints?.Max ?? 0;
+        int training = sheet.TrainingPointsPerLevel * levels;
+        int attacks = sheet.Combat.ActionPoints;
+
+        Raise(new ShowMessageWindowEvent(sheet.Magic?.SpellPoints != null && sheet.Magic.SpellClasses != 0
+            ? tf.Format(
+                Base.SystemText.Misc_XHasReachedLevelNLifePointsNSpellPointsNAdditionalTrainingPointsNAttacksPerRoundN,
+                name, sheet.Level, lifePoints, sheet.Magic.SpellPoints.Max, training, attacks)
+            : tf.Format(
+                Base.SystemText.Misc_XHasReachedLevelNLifePointsNAdditionalTrainingPointsNAttacksPerRoundN,
+                name, sheet.Level, lifePoints, training, attacks)));
+
+        if (isMaximum)
+            Raise(new ShowMessageWindowEvent(tf.Format(Base.SystemText.Misc_XHasReachedTheMaximumCharacterLevel, name)));
     }
 
     static readonly int[] ClassXpMultipliers = [25, 35, 30, 25, 25, 20, 40, 0, 25, 35];

@@ -50,10 +50,17 @@ public class LabyrinthData
     [JsonInclude] public IList<Wall> Walls { get; private set; } = [];
     [JsonIgnore] public Vector3 TileSize => new(EffectiveWallWidth, WallHeight, EffectiveWallWidth);
     public uint FogColor => ApiUtil.PackColor(
-        (byte)(FogRed >> 8),
-        (byte)(FogGreen >> 8),
-        (byte)(FogBlue >> 8),
+        // The colours are stored as 0..255
+        (byte)FogRed,
+        (byte)FogGreen,
+        (byte)FogBlue,
         (byte)Math.Min(byte.MaxValue, FogDistance));
+
+    /// <summary>
+    /// The Z coordinate of the parts of an object group points to the north, because the original counts its world coordinates from the
+    /// bottom of the map (MAIN.EXE 0x1f213). Our Z axis points to the south.
+    /// </summary>
+    public float GetSouthOffset(SubObject part) => EffectiveWallWidth - part.Z;
 
     [JsonIgnore]
     public float ObjectYScaling

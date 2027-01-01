@@ -8,17 +8,22 @@ using Veldrid;
 
 namespace UAlbion.Core.Veldrid.Etm;
 
+/// <summary>
+/// The tiles that are drawn together: either all solid ones, or all with see-through walls. They are sorted by their distance:
+/// solid ones from near to far, so that the graphics card can skip what is hidden behind them, and see-through ones from far to
+/// near, because what lies behind them has to be there already.
+/// </summary>
 public class EtmWindow : Component, IRenderable
 {
     readonly bool _transparent;
-    int _version;
-    Vector3 _lastSortCamera = new(float.NaN, float.NaN, float.NaN);
-    float[] _sortDist;
-    ushort[] _sortTmp;
+    int _version = -1;
+    (int X, int Y) _lastCamera = (int.MinValue, int.MinValue);
+    float[] _distances = [];
+    DungeonTile[] _sorted = [];
 
     public string Name { get; }
     public DrawLayer RenderOrder { get; }
-    public MultiBuffer<ushort> ActiveInstances { get; }
+    public MultiBuffer<DungeonTile> ActiveInstances { get; }
     public ExtrudedTilemap Tilemap { get; }
     public int ActiveCount { get; private set; }
 
@@ -27,81 +32,53 @@ public class EtmWindow : Component, IRenderable
         Name = name;
         RenderOrder = transparent ? DrawLayer.TranslucentTerrain : DrawLayer.OpaqueTerrain;
         Tilemap = tilemap ?? throw new ArgumentNullException(nameof(tilemap));
-        ActiveInstances = new MultiBuffer<ushort>(maxCount, BufferUsage.VertexBuffer, $"B:EtmActive_{name}");
+        ActiveInstances = new MultiBuffer<DungeonTile>(maxCount, BufferUsage.VertexBuffer, $"B:EtmActive_{name}");
         _transparent = transparent;
         ActiveCount = maxCount;
         AttachChild(ActiveInstances);
-        On<PrepareFrameEvent>(_ =>
-        {
-            if (_version < Tilemap.Version)
-            {
-                _version = Tilemap.Version;
-
-                if (Tilemap.TileCount != ActiveInstances.Count)
-                    ActiveInstances.Resize(Tilemap.TileCount);
-
-                int j = 0;
-                var active = ActiveInstances.Borrow();
-                for (int i = 0; i < Tilemap.TileCount; i++)
-                {
-                    bool isTransparent = (Tilemap.Tiles[i].Flags & DungeonTileFlags.Transparent) != 0;
-                    if (isTransparent == _transparent)
-                        active[j++] = (ushort)i;
-                }
-
-                ActiveCount = j;
-                _lastSortCamera = new Vector3(float.NaN, float.NaN, float.NaN); // force a re-sort of the new set
-            }
-
-            // #28: translucent terrain must blend back-to-front, so the alpha window is kept sorted
-            // far-to-near by tile distance to the camera (re-sorted only when the camera actually
-            // moves). The opaque window is left in index order on purpose: the depth buffer makes its
-            // draw order irrelevant to correctness, and sorting the whole opaque grid every frame would
-            // cost more than the early-z it could buy. Frustum/occlusion culling is intentionally not
-            // done - in a small bounded dungeon grid it's pure overhead (the original author's TODO
-            // asked "worth bothering?"; for this geometry size the answer is no).
-            if (_transparent && ActiveCount > 1)
-                SortFarToNear();
-        });
+        On<PrepareFrameEvent>(_ => Update());
     }
 
-    void SortFarToNear()
+    void Update()
     {
-        var camera = TryResolve<ICameraProvider>()?.Camera;
-        if (camera == null)
+        // The order only changes when the camera gets into another half of a tile
+        var camera = TryResolve<ICameraProvider>()?.Camera?.Position ?? Vector3.Zero;
+        var properties = Tilemap.Properties;
+        var origin = new Vector2(properties.Origin.X, properties.Origin.Z);
+        var right = new Vector2(properties.HorizontalSpacing.X, properties.HorizontalSpacing.Z);
+        var down = new Vector2(properties.VerticalSpacing.X, properties.VerticalSpacing.Z);
+        float step = Math.Max(1, right.Length() / 2);
+        var place = ((int)MathF.Floor(camera.X / step), (int)MathF.Floor(camera.Z / step));
+        if (_version == Tilemap.Version && place == _lastCamera)
             return;
 
-        var cam = camera.Position;
-        if (cam == _lastSortCamera)
-            return; // camera hasn't moved since the last sort - the order still holds
+        _version = Tilemap.Version;
+        _lastCamera = place;
 
-        var props = Tilemap.Properties;
-        uint width = props.Width;
-        if (width == 0)
-            return;
-
-        var origin = new Vector3(props.Origin.X, props.Origin.Y, props.Origin.Z);
-        var hs = new Vector3(props.HorizontalSpacing.X, props.HorizontalSpacing.Y, props.HorizontalSpacing.Z);
-        var vs = new Vector3(props.VerticalSpacing.X, props.VerticalSpacing.Y, props.VerticalSpacing.Z);
-
-        int n = ActiveCount;
-        if (_sortDist == null || _sortDist.Length < n) { _sortDist = new float[n]; _sortTmp = new ushort[n]; }
-
-        var active = ActiveInstances.Borrow();
-        for (int k = 0; k < n; k++)
+        var tiles = Tilemap.Tiles;
+        if (_sorted.Length != tiles.Length)
         {
-            int tile = active[k];
-            int tx = (int)(tile % width);
-            int ty = (int)(tile / width);
-            var pos = origin + tx * hs + ty * vs;
-            _sortDist[k] = -Vector3.DistanceSquared(pos, cam); // negative => Array.Sort ascending gives far-to-near
-            _sortTmp[k] = active[k];
+            _sorted = new DungeonTile[tiles.Length];
+            _distances = new float[tiles.Length];
+            ActiveInstances.Resize(tiles.Length);
         }
 
-        Array.Sort(_sortDist, _sortTmp, 0, n);
-        for (int k = 0; k < n; k++)
-            active[k] = _sortTmp[k];
+        int count = 0;
+        int width = Math.Max(1, (int)properties.Width);
+        for (int i = 0; i < tiles.Length; i++)
+        {
+            ref readonly var tile = ref tiles[i];
+            if (tile.Textures == 0 || (tile.Flags & DungeonTileFlags.Transparent) != 0 != _transparent)
+                continue;
 
-        _lastSortCamera = cam;
+            var position = origin + i % width * right + i / width * down;
+            float distance = Vector2.DistanceSquared(position, new Vector2(camera.X, camera.Z));
+            _distances[count] = _transparent ? -distance : distance;
+            _sorted[count++] = tile;
+        }
+
+        Array.Sort(_distances, _sorted, 0, count);
+        _sorted.AsSpan(0, count).CopyTo(ActiveInstances.Borrow());
+        ActiveCount = count;
     }
 }

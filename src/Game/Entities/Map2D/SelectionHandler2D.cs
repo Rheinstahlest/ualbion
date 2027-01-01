@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Numerics;
 using UAlbion.Api.Eventing;
@@ -27,11 +27,12 @@ public sealed class SelectionHandler2D : GameComponent
     readonly DebugMapTileHit _debugMapTileHit = new();
     Func<object, string> _formatChain;
     int _lastHighlightIndex;
-    UAlbion.Game.Input.CursorMode _cursorMode = UAlbion.Game.Input.CursorMode.Normal;
 
-    // Click-to-walk path state: the remaining waypoints (tiles) the party auto-walks toward,
+    // Path state (party_goto): the remaining waypoints (tiles) the party auto-walks toward,
     // plus a stuck-watchdog so a blocked path can't spin forever issuing moves into a wall.
     readonly List<(int X, int Y)> _path = new();
+    readonly WalkTargetMarker _marker;
+    WalkToActionEvent _arrival;
     int _stuckTicks;
     int _lastTileX = int.MinValue, _lastTileY = int.MinValue;
 
@@ -39,48 +40,42 @@ public sealed class SelectionHandler2D : GameComponent
     {
         On<WorldCoordinateSelectEvent>(OnSelect);
         On<ShowMapMenuEvent>(_ => ShowMapMenu());
-        On<CursorModeEvent>(e => _cursorMode = e.Mode);
-        On<UiLeftClickEvent>(OnLeftClick); // #5: click-to-walk (A* path to the clicked tile)
-        On<UAlbion.Game.Events.PartyGotoEvent>(e => StartGoto(e.X, e.Y)); // harness: walk like a click
+        On<UAlbion.Game.Events.PartyGotoEvent>(e => { _arrival = null; StartGoto(e.X, e.Y); }); // harness: walk like a click
+        On<WalkToActionEvent>(WalkTo);
         On<UAlbion.Game.Events.FastClockEvent>(_ => FollowPath());
         // Cancel an auto-walk the instant the player steers manually. EventExchange.Raise SKIPS the
         // sender's own subscriptions, so FollowPath's own PartyMoveEvent never triggers this — only
         // a keyboard/other-source move does.
-        On<UAlbion.Formats.ScriptEvents.PartyMoveEvent>(_ => _path.Clear());
+        On<UAlbion.Formats.ScriptEvents.PartyMoveEvent>(_ => { _path.Clear(); _arrival = null; });
+        // A conversation or scene ends the walk - otherwise the party sets off by itself afterwards.
+        On<UAlbion.Formats.MapEvents.TextEvent>(e =>
+        {
+            if (e.Location != UAlbion.Formats.MapEvents.TextLocation.QuickInfo)
+                _path.Clear();
+        });
+        On<UAlbion.Formats.MapEvents.StartDialogueEvent>(_ => _path.Clear());
+        On<UAlbion.Formats.MapEvents.WipeEvent>(_ => _path.Clear());
         On<UiRightClickEvent>(e =>
         {
+            if (IsScriptRunning) // Cutscenes ignore player input
+                return;
+
             e.Propagating = false;
             Raise(new PushMouseModeEvent(MouseMode.RightButtonHeld));
         });
 
+        _marker = AttachChild(new WalkTargetMarker());
         _map = map ?? throw new ArgumentNullException(nameof(map));
+        AttachChild(new UsableMarkers(map));
         _renderable = renderable;
     }
 
-    // #5: left-clicking the 2D map steps the party one tile toward the clicked tile (the original's
-    // click-to-walk; 2D was keyboard-only). Single-step per click — only in the Normal/PathFinding
-    // cursor mode (the verb modes Examine/Manipulate/Take/Talk go through the right-click menu).
-    void OnLeftClick(UiLeftClickEvent e)
-    {
-        if (_cursorMode is not (UAlbion.Game.Input.CursorMode.Normal or UAlbion.Game.Input.CursorMode.PathFinding))
-            return;
-        var leader = TryResolve<IParty>()?.Leader;
-        if (leader == null)
-            return;
-
-        var pos = leader.GetPosition();
-        int lx = (int)MathF.Round(pos.X), ly = (int)MathF.Round(pos.Y);
-        int cx = _lastHighlightIndex % _map.Width, cy = _lastHighlightIndex / _map.Width;
-        if ((cx == lx && cy == ly) || cx < 0 || cy < 0 || cx >= _map.Width || cy >= _map.Height)
-            return;
-
-        e.Propagating = false;
-        StartGoto(cx, cy);
-    }
+    bool IsScriptRunning => TryResolve<IEventManager>()?.IsScriptRunning ?? false;
 
     // Faithful 2D click-to-walk: route to the target tile with A* (8-directional, walkability
     // via the registered Collider2D). FollowPath then steps the party tile-by-tile each tick.
-    // If no route exists (unreachable / off-map), fall back to a single greedy step so a click
+    // If the tile can't be reached (a table, the other side of a closed door), go as near as possible.
+    // If no route exists at all, fall back to a single greedy step so a click
     // still nudges the party (the original behaviour before pathing). Also reachable via the
     // party_goto event (the harness's organic-walk primitive).
     void StartGoto(int cx, int cy)
@@ -95,11 +90,13 @@ public sealed class SelectionHandler2D : GameComponent
             return;
 
         var path = FindPath(lx, ly, cx, cy);
+        Info($"Click to walk from ({lx}, {ly}) to ({cx}, {cy}): {path?.Count ?? 0} steps");
         _path.Clear();
         _stuckTicks = 0;
         if (path != null && path.Count > 0)
         {
             _path.AddRange(path);
+            _marker.Show(new Vector2(path[^1].X + 0.5f, path[^1].Y + 0.5f) * _map.TileSize);
             return;
         }
 
@@ -114,8 +111,46 @@ public sealed class SelectionHandler2D : GameComponent
     // abandons the path if the party makes no tile progress for a while (e.g. an NPC blocks it).
     void FollowPath()
     {
+        if (_arrival != null && HasArrived())
+            return;
+
+        StepAlongPath();
+        if (_path.Count == 0)
+            _arrival = null; // It can't be reached, or something has happened on the way
+        if (_path.Count == 0)
+            _marker.Hide();
+    }
+
+    // Too far away: go there first and use it then (option)
+    void WalkTo(WalkToActionEvent e)
+    {
+        var target = e.Target();
+        StartGoto((int)MathF.Round(target.X), (int)MathF.Round(target.Y));
+        _arrival = e;
+    }
+
+    bool HasArrived()
+    {
+        if (IsScriptRunning || TryResolve<IParty>()?.Leader?.GetPosition() is not { } leader)
+            return false;
+
+        if (Math.Round(Vector2.Distance(new Vector2(leader.X, leader.Y), _arrival.Target())) > _arrival.Reach)
+            return false;
+
+        var action = _arrival.Action;
+        _arrival = null;
+        _path.Clear();
+        _marker.Hide();
+        Raise(action);
+        return true;
+    }
+
+    void StepAlongPath()
+    {
         if (_path.Count == 0)
             return;
+
+        if (IsScriptRunning) { _path.Clear(); return; }
 
         var leader = TryResolve<IParty>()?.Leader;
         if (leader == null) { _path.Clear(); return; }
@@ -158,12 +193,16 @@ public sealed class SelectionHandler2D : GameComponent
         var gScore = new Dictionary<(int, int), int> { [(sx, sy)] = 0 };
         open.Enqueue((sx, sy), Heuristic(sx, sy, gx, gy));
         int expanded = 0;
+        var nearest = (X: sx, Y: sy);
 
         while (open.Count > 0 && expanded++ < MaxNodes)
         {
             var cur = open.Dequeue();
             if (cur.X == gx && cur.Y == gy)
                 return Reconstruct(cameFrom, cur);
+
+            if (Heuristic(cur.X, cur.Y, gx, gy) < Heuristic(nearest.X, nearest.Y, gx, gy))
+                nearest = cur;
 
             for (int ddy = -1; ddy <= 1; ddy++)
             for (int ddx = -1; ddx <= 1; ddx++)
@@ -187,7 +226,8 @@ public sealed class SelectionHandler2D : GameComponent
                 open.Enqueue((nx, ny), tentative + Heuristic(nx, ny, gx, gy));
             }
         }
-        return null;
+
+        return nearest == (sx, sy) ? null : Reconstruct(cameFrom, nearest);
     }
 
     static int Heuristic(int x, int y, int gx, int gy)
@@ -266,6 +306,28 @@ public sealed class SelectionHandler2D : GameComponent
         }
     }
 
+    /// <summary>Can the party do something with the tile under the mouse?</summary>
+    public bool IsActionAvailable
+    {
+        get
+        {
+            int x = _lastHighlightIndex % _map.Width, y = _lastHighlightIndex / _map.Width;
+            if (_lastHighlightIndex < 0 || y >= _map.Height || _map.GetOffsetZone(x, y) is not { Node: not null } zone)
+                return false;
+
+            return InteractionReach.HasAction(zone.Trigger, GetDistance(x, y));
+        }
+    }
+
+    double GetDistance(int x, int y)
+    {
+        if (!ReadVar(V.Game.Ui.ContextMenuReachLimit) || TryResolve<IParty>()?.Leader?.GetPosition() is not { } leader)
+            return 0;
+
+        double dx = x - leader.X, dy = y - leader.Y;
+        return Math.Round(Math.Sqrt(dx * dx + dy * dy));
+    }
+
     void ShowMapMenu()
     {
         int x = _lastHighlightIndex % _map.Width;
@@ -299,50 +361,34 @@ public sealed class SelectionHandler2D : GameComponent
 
         if (zone?.Chain != null && zone.Node != null)
         {
-            if ((zone.Trigger & TriggerTypes.Examine) != 0 && InReach(4))
+            // In the original the possible actions are always in the menu, and if the tile is too far away for one of them
+            // then it only says so (MAIN.EXE 0x21b44).
+            void AddVerb(TriggerTypes trigger, TextId text, int maxTiles, IEvent action)
             {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_Examine),
-                    new TriggerMapTileEvent(TriggerType.Examine, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
+                if ((zone.Trigger & trigger) == 0)
+                    return;
+
+                if (!InReach(maxTiles))
+                    action = ReadVar(V.Game.Ui.WalkToUse)
+                        ? new WalkToActionEvent(action, () => new Vector2(x, y), maxTiles)
+                        : new DescriptionTextEvent(tf.Format(Base.SystemText.MapPopup_TooFarAway2));
+                options.Add(new ContextMenuOption(S(text), action, ContextMenuGroup.Actions));
             }
 
-            if ((zone.Trigger & TriggerTypes.Manipulate) != 0 && InReach(2))
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_Manipulate),
-                    new TriggerMapTileEvent(TriggerType.Manipulate, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
+            AddVerb(TriggerTypes.Examine,    Base.SystemText.MapPopup_Examine,    4, new TriggerMapTileEvent(TriggerType.Examine,    zone.X, zone.Y));
+            AddVerb(TriggerTypes.Manipulate, Base.SystemText.MapPopup_Manipulate, 2, new TriggerMapTileEvent(TriggerType.Manipulate, zone.X, zone.Y));
+            AddVerb(TriggerTypes.Take,       Base.SystemText.MapPopup_Take,       2, new TriggerMapTileEvent(TriggerType.Take,       zone.X, zone.Y));
+            AddVerb(TriggerTypes.TalkTo,     Base.SystemText.MapPopup_TalkTo,     3, new TriggerMapTileEvent(TriggerType.TalkTo,     zone.X, zone.Y));
+            AddVerb(TriggerTypes.UseItem,    Base.SystemText.MapPopup_UseItem,    2, new UseItemOnMapEvent(zone.X, zone.Y));
+        }
 
-            if ((zone.Trigger & TriggerTypes.Take) != 0 && InReach(2))
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_Take),
-                    new TriggerMapTileEvent(TriggerType.Take, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
-
-            if ((zone.Trigger & TriggerTypes.TalkTo) != 0 && InReach(3))
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_TalkTo),
-                    new TriggerMapTileEvent(TriggerType.TalkTo, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
-
-            // Use-item: only when the player is holding an item and the zone accepts it
-            // (tool-on-obstacle puzzles — pick-axe/screwdriver/staff). The held item is
-            // carried into the UseItem trigger's EventSource by FlatMap so the zone chain's
-            // query used_item matches. (B4: was never offered, so these puzzles were dead.)
-            if ((zone.Trigger & TriggerTypes.UseItem) != 0 && InReach(2)
-                && !(TryResolve<IInventoryManager>()?.ItemInHand.Item.IsNone ?? true))
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_UseItem),
-                    new TriggerMapTileEvent(TriggerType.UseItem, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
+        if (TryResolve<IRandomChests>()?.Find(_map, x, y) is { } chest) // Mod
+        {
+            const int reach = 2;
+            IEvent action = InReach(reach) ? chest
+                : ReadVar(V.Game.Ui.WalkToUse) ? new WalkToActionEvent(chest, () => new Vector2(x, y), reach)
+                : new DescriptionTextEvent(tf.Format(Base.SystemText.MapPopup_TooFarAway2));
+            options.Add(new ContextMenuOption(new RainbowText(S(Base.SystemText.MapPopup_Manipulate)), action, ContextMenuGroup.Actions));
         }
 
         // Rest availability by map RestMode (mapFlags & 0xC, RE'd popup builder 0x2204e):

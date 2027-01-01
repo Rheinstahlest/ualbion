@@ -1,0 +1,5 @@
+from agent import *; a=A(); a.fast(); a.trace='-v' in sys.argv; P=lambda *x: print('  ..',*x,flush=True); T=time.time()
+a.e('load_game 35'); time.sleep(2.5); a.pump(); P(a.pos(),a.items())
+P(a.reach(165,16),a.pos()); a.pump(120); P(a.pos(),[x[:80] for x in a.said[-3:]])
+a.ok('Murder','Frill scene after the festival (scripts 11,12)',a.pos()[1:]!=(165,16) or len(a.said)>2); a.e('save_game 36 Murder')
+P([(n['n'],n['id'],n['x'],n['y']) for n in a.g('/npcs')['npcs']][:14]); P([(z['x'],z['y'],z['trigger'],z.get('goesTo')) for z in a.zones() if z.get('goesTo')][:30]); P(round(time.time()-T))

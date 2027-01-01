@@ -17,6 +17,7 @@ public class ContextMenu : Dialog
     {
         On<ContextMenuEvent>(Display);
         On<CloseWindowEvent>(_ => Display(null));
+        On<UnloadMapEvent>(_ => Display(null)); // It belongs to a thing or a person on the old map
     }
 
     public override int Selection(Rectangle extents, int order, SelectionContext context)
@@ -42,11 +43,9 @@ public class ContextMenu : Dialog
             int x = (int)_uiPosition.X;
             int y = (int)_uiPosition.Y;
 
-            if (x + size.X > UiConstants.UiExtents.Right - 10)
-                x -= (int)size.X;
-
-            if (y + size.Y > UiConstants.UiExtents.Bottom - 10)
-                y -= (int)size.Y;
+            // The menu is moved just far enough to be completely visible above the status bar (MAIN.EXE 0x782c1)
+            x = Math.Max(0, Math.Min(x, UiConstants.UiExtents.Right - (int)size.X));
+            y = Math.Max(0, Math.Min(y, UiConstants.StatusBarExtents.Y - (int)size.Y));
 
             var childExtents = new Rectangle(
                 x,
@@ -64,8 +63,15 @@ public class ContextMenu : Dialog
         if (!keepOpen)
             Close();
 
-        if (option.Event != null)
+        // The scenes stop the clock themselves and start it again afterwards. With the frozen clock they would find it stopped,
+        // and it would be started while the main menu is open: the time went on there, with hunger, torches and map events.
+        if (option.Event is PushSceneEvent)
+            Raise(option.Event);
+        else if (option.Event != null)
             _ = WithFrozenClock((this, option), static x => x.Item1.RaiseA(x.option.Event));
+
+        if (_event == null) // Otherwise the action has opened the next menu
+            Raise(new ContextMenuClosedEvent());
     }
 
     void Close()
@@ -78,7 +84,11 @@ public class ContextMenu : Dialog
     void Display(ContextMenuEvent contextMenuEvent)
     {
         if (_event != null)
+        {
             Close();
+            if (contextMenuEvent == null)
+                Raise(new ContextMenuClosedEvent());
+        }
 
         if (contextMenuEvent == null)
             return;

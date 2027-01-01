@@ -58,9 +58,9 @@ public class InventoryChestPane : UiElement
         var moneyAndFoodStack = new HorizontalStacker(goldButton, takeAllButton, foodButton);
 
         var stack = new VerticalStacker(
-            header,
+            new FixedWidth(127, header),
             slotHalfFrame,
-            new Spacing(0, 78),
+            new Spacing(0, 74),
             moneyAndFoodStack
         ) { Greedy = false };
 

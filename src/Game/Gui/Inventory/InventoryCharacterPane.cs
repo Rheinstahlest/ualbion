@@ -21,28 +21,33 @@ public class InventoryCharacterPane : UiElement
         _summaryButton = new Button("I")
         {
             DoubleFrame = true,
+            Margin = 0,
             IsPressed = page == InventoryPage.Summary
         }.OnClick(() => Raise(new InventorySetPageEvent(InventoryPage.Summary)));
 
         _statsButton = new Button("II")
         {
             DoubleFrame = true,
+            Margin = 0,
             IsPressed = page == InventoryPage.Stats
         }.OnClick(() => Raise(new InventorySetPageEvent(InventoryPage.Stats)));
 
         _miscButton = new Button("III")
         {
             DoubleFrame = true,
+            Margin = 0,
             IsPressed = page == InventoryPage.Misc
         }.OnClick(() => Raise(new InventorySetPageEvent(InventoryPage.Misc)));
 
         var buttonStack =
             new FixedPosition(
-                new Rectangle(84, 174, 50, 15),
+                new Rectangle(85, 174, 49, 15),
                 new HorizontalStacker(
-                    new FixedSize(16, 15, _summaryButton),
-                    new FixedSize(16, 15, _statsButton),
-                    new FixedSize(16, 15, _miscButton)
+                    new FixedSize(15, 15, _summaryButton),
+                    new Spacing(2, 0),
+                    new FixedSize(15, 15, _statsButton),
+                    new Spacing(2, 0),
+                    new FixedSize(15, 15, _miscButton)
                 ));
 
         AttachChild(buttonStack);

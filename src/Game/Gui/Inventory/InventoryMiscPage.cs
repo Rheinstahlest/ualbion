@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UAlbion.Formats.Assets.Sheets;
@@ -99,26 +100,41 @@ public class InventoryMiscPage : UiElement
         }
     }
 
+    static UiText Column(Func<IEnumerable<TextBlock>> build, int column) => new(new DynamicText(() => Every2nd(build(), column)));
+    static IEnumerable<TextBlock> Every2nd(IEnumerable<TextBlock> blocks, int column)
+    {
+        int i = 0;
+        foreach (var block in blocks)
+        {
+            if (i % 2 == column)
+            {
+                block.ArrangementFlags = i < 2 ? TextArrangementFlags.NoWrap : TextArrangementFlags.NoWrap | TextArrangementFlags.ForceNewLine;
+                yield return block;
+            }
+            i++;
+        }
+    }
+
     public InventoryMiscPage(PartyMemberId activeCharacter)
     {
         _activeCharacter = activeCharacter;
 
-        var stack = new VerticalStacker(
-            new Spacing(0, 1),
-            new Header(Base.SystemText.Inv3_Conditions, 4) { Underline = true },
-            new UiText(new DynamicText(BuildConditions)),
-            new Spacing(0, 4),
-            new Header(Base.SystemText.Inv3_Languages, 3) { Underline = true },
-            new UiText(new DynamicText(BuildLanguages)),
-            new Spacing(0, 4),
-            new Header(Base.SystemText.Inv3_TemporarySpells, 3) { Underline = true },
-            new UiText(new DynamicText(BuildTemporarySpells)),
-            new Spacing(0, 6),
-            new Button(Base.SystemText.Inv3_CombatPositions)
+        // Positions like in the original: conditions and languages are shown in two columns
+        var stack = new FixedPositionStacker()
+            .Add(new Header(Base.SystemText.Inv3_Conditions), 4, 1, 127, 9)
+            .Add(Column(BuildConditions, 0), 4, 11, 64, 60)
+            .Add(Column(BuildConditions, 1), 70, 11, 64, 60)
+            .Add(new Header(Base.SystemText.Inv3_Languages), 4, 73, 127, 9)
+            .Add(Column(BuildLanguages, 0), 4, 82, 64, 20)
+            .Add(Column(BuildLanguages, 1), 70, 82, 64, 20)
+            .Add(new Header(Base.SystemText.Inv3_TemporarySpells), 4, 105, 127, 9)
+            .Add(new UiText(new DynamicText(BuildTemporarySpells)), 4, 114, 127, 40)
+            .Add(new Button(Base.SystemText.Inv3_CombatPositions)
             {
-                DoubleFrame = true
-            }.OnClick(() => Raise(new ShowCombatPositionsDialogEvent()))
-        );
+                DoubleFrame = true,
+                Margin = 0
+            }.OnClick(() => Raise(new ShowCombatPositionsDialogEvent())), 4, 159, 128, 14);
+
         AttachChild(stack);
     }
 }

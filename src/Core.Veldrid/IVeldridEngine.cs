@@ -14,4 +14,7 @@ public interface IVeldridEngine : IEngine
     /// yet. Must be called on the game thread.
     /// </summary>
     Image<Bgra32> CaptureSwapchain();
+
+    /// <summary>The picture that is on the screen, for copies that don't have to wait for the graphics card. Can be null.</summary>
+    Texture ScreenTexture { get; }
 }

@@ -58,6 +58,9 @@ public interface IGameState
     /// word learnt from one carries to the next (the gossip/trade-topics loop). Runtime store
     /// — carries within a session; cross-save persistence pends the save-format word offset.</summary>
     IReadOnlyCollection<WordId> DiscoveredWords { get; }
+
+    /// <summary>Remembers that the text of a chest has been shown. Returns false if it was already shown before.</summary>
+    bool MarkChestTextRead(ChestId chest, int text);
     void DiscoverWord(WordId word);
     ICharacterSheet Leader { get; }
     ICharacterSheet Subject { get; }

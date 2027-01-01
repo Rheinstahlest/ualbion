@@ -70,6 +70,10 @@ public class LogicalMap2D : LogicalMap
             : overlay.Collision;
     }
 
+    // Both 0 and 1 mean "no tile" in the events (e.g. when something is taken from a table). Without the check 0 would
+    // turn into 0xFFFF, which is drawn as a random tile.
+    static ushort ToTileIndex(ushort value) => (ushort)(value == 0 ? 0 : value - 1);
+
     protected override void ChangeUnderlay(byte x, byte y, ushort value)
     {
         var index = Index(x, y);
@@ -79,7 +83,7 @@ public class LogicalMap2D : LogicalMap
         }
         else
         {
-            _mapData.Tiles[index].Underlay = (ushort)(value - 1);
+            _mapData.Tiles[index].Underlay = ToTileIndex(value);
             OnDirty(x, y, IconChangeType.Underlay);
         }
     }
@@ -93,7 +97,7 @@ public class LogicalMap2D : LogicalMap
         }
         else
         {
-            _mapData.Tiles[index].Overlay = (ushort)(value - 1);
+            _mapData.Tiles[index].Overlay = ToTileIndex(value);
             OnDirty(x, y, IconChangeType.Overlay);
         }
     }

@@ -1,4 +1,4 @@
-﻿using UAlbion.Api.Settings;
+using UAlbion.Api.Settings;
 
 namespace UAlbion.Formats.Config;
 
@@ -68,6 +68,56 @@ public class GameVars
         public BoolVar Minimap { get; } = new(Library, "Game.Graphics.Minimap", false); // #43: small always-on automap in the corner of 3D levels
         public BoolVar DungeonFog { get; } = new(Library, "Game.Graphics.DungeonFog", false); // #39: opt-in distance fog/lighting in 3D levels
         public BoolVar BumpMapping { get; } = new(Library, "Game.Graphics.BumpMapping", false); // #33: opt-in synthetic relief on 3D textures
+        public BoolVar TorchLight { get; } = new(Library, "Game.Graphics.TorchLight", false); // 3D: warm light from the party instead of the steps of darkness
+        public BoolVar CornerShadows { get; } = new(Library, "Game.Graphics.CornerShadows", false); // 3D: darker corners between walls, floor and ceiling
+        public BoolVar WideView3D { get; } = new(Library, "Game.Graphics.WideView3D", false); // 3D: a wider lens than the original
+        public BoolVar LightSources { get; } = new(Library, "Game.Graphics.LightSources", false); // 2D and 3D: fires and lamps light up their surroundings
+        public BoolVar CloudShadows { get; } = new(Library, "Game.Graphics.CloudShadows", false); // 2D and 3D: shadows of clouds drift over the land by day
+        public BoolVar SoftShadows { get; } = new(Library, "Game.Graphics.SoftShadows", false); // 2D: the light of LightSources gets around corners, people throw shadows
+        public BoolVar NewLight { get; } = new(Library, "Game.Graphics.NewLight", false); // 2D: LightSources with clear shadows and coloured light, calculated by the graphics card
+        public IntVar LightHaze { get; } = new(Library, "Game.Graphics.LightHaze", 20); // 2D: percent, how much of the new light can be seen in the air
+        public BoolVar CompareLight { get; } = new(Library, "Game.Graphics.CompareLight", false); // 2D: shows the times, key L = new or older light, key K = next test place
+        public BoolVar FinePicture { get; } = new(Library, "Game.Graphics.FinePicture", false); // The world is drawn with twice as many pixels in both directions: even pixels, no jagged and flickering edges
+        public BoolVar Bloom { get; } = new(Library, "Game.Graphics.Bloom", false); // Bright lamps and fires glow
+        public BoolVar ColourMood { get; } = new(Library, "Game.Graphics.ColourMood", false); // Colours and contrast depending on the place and the time
+        public BoolVar WaterMirror { get; } = new(Library, "Game.Graphics.WaterMirror", false); // Things and people are mirrored in the water, 2D and 3D
+        public BoolVar Mist { get; } = new(Library, "Game.Graphics.Mist", false); // Mist in the woods and dungeons
+        public BoolVar Dust { get; } = new(Library, "Game.Graphics.Dust", false); // Dust in the light of the dungeons, fireflies outside at night
+        public BoolVar Smoke { get; } = new(Library, "Game.Graphics.Smoke", false); // 2D: smoke and sparks over fires
+        public BoolVar Rain { get; } = new(Library, "Game.Graphics.Rain", false); // Sometimes it rains outside, not in the desert
+        public BoolVar HeatHaze { get; } = new(Library, "Game.Graphics.HeatHaze", false); // The air flickers in the desert by day
+        public BoolVar OldMonitor { get; } = new(Library, "Game.Graphics.OldMonitor", false); // Lines like on a monitor of 1995
+        public IntVar TextureScale { get; } = new(Library, "Game.Graphics.TextureScale", 1); // The graphics of the world get 2 to 4 times as many pixels, 1 = off
+        public BoolVar TextureDetail { get; } = new(Library, "Game.Graphics.TextureDetail", false); // Finer structure in the textures and no visible repetition
+        public BoolVar RoundedPixels { get; } = new(Library, "Game.Graphics.RoundedPixels", false); // The steps of the pixels are rounded
+        public BoolVar DepthRelief { get; } = new(Library, "Game.Graphics.DepthRelief", false); // 3D: joints and stones have real depth
+        public BoolVar Materials { get; } = new(Library, "Game.Graphics.Materials", false); // 3D: metal, stone, plants and wood shine differently
+        public BoolVar BetterSky { get; } = new(Library, "Game.Graphics.BetterSky", false); // 3D: moving clouds, stars, sun and moon
+        public BoolVar FigureShadows { get; } = new(Library, "Game.Graphics.FigureShadows", false); // 3D: shadows below people and things
+        public BoolVar FireFlicker { get; } = new(Library, "Game.Graphics.FireFlicker", false); // 3D: fire and torches flicker visibly
+        public BoolVar PlantWind { get; } = new(Library, "Game.Graphics.PlantWind", false); // 2D: leaves move in the wind
+        public BoolVar FreeLook { get; } = new(Library, "Game.Graphics.FreeLook", false); // 3D: look up and down as far as you like
+        public IntVar MinBrightness { get; } = new(Library, "Game.Graphics.MinBrightness", 0); // 3D: percent, dark places are at least this bright
+        public IntVar LightStrength { get; } = new(Library, "Game.Graphics.LightStrength", 100); // 3D: percent, lamps and torch
+        public IntVar ShadowStrength { get; } = new(Library, "Game.Graphics.ShadowStrength", 100); // 3D: percent, corners, clouds and figures
+        public BoolVar WaterReflections { get; } = new(Library, "Game.Graphics.WaterReflections", false); // 2D: rivers and the sea reflect their banks and the sky
+    }
+
+    public ModVars Mods { get; } = new();
+    public class ModVars // Everything here changes the game itself, so all of it is off at first
+    {
+        public BoolVar RandomChests { get; } = new(Library, "Game.Mods.RandomChests", false); // Some barrels, cupboards... have something in them
+    }
+
+    public BugfixVars Bugfixes { get; } = new();
+    public class BugfixVars // Mistakes in the data of the original game. On at first, off = the mistake is back (OriginalFixes)
+    {
+        public BoolVar VrisAnswer    { get; } = new(Library, "Game.Bugfixes.VrisAnswer", true); // Jirinaar: the witness of the murder says what he saw
+        public BoolVar EdjirrGold    { get; } = new(Library, "Game.Bugfixes.EdjirrGold", true); // Srimalinar: he takes the 80 gold that he asks for
+        public BoolVar FruitTrap     { get; } = new(Library, "Game.Bugfixes.FruitTrap", true); // Old Former building: the trap eats a fruit, not the knives
+        public BoolVar MagicKeepsLoot { get; } = new(Library, "Game.Bugfixes.MagicKeepsLoot", true); // Monsters killed by Fungification, Goddess' Wrath etc. leave their things
+        public BoolVar CupAndLadle   { get; } = new(Library, "Game.Bugfixes.CupAndLadle", true); // Price and weight are not mixed up
+        public BoolVar Portcullis    { get; } = new(Library, "Game.Bugfixes.Portcullis", true); // Khamulon: an opened portcullis is open and not a wall
     }
 
     public UiVars Ui { get; } = new();
@@ -79,8 +129,31 @@ public class GameVars
         // Euclidean). Disable to allow interacting with any visible tile (the old behaviour + the
         // unintentional extended-reach "steal").
         public BoolVar ContextMenuReachLimit            { get; } = new(Library, "Game.UI.ContextMenuReachLimit", true);
-        // Classic 1996 main menu (default) vs the modern native-res menu; set false to opt in to modern.
-        public BoolVar ClassicMainMenu                  { get; } = new(Library, "Game.UI.ClassicMainMenu", true);
+
+        // Optional, not in the original:
+        public BoolVar ClickToWalk         { get; } = new(Library, "Game.UI.ClickToWalk", false); // 2D: a short click sends the party to that tile
+        public BoolVar ShowClickable       { get; } = new(Library, "Game.UI.ShowClickable", false); // Golden cursor over everything that has an action
+        public BoolVar DeveloperKeys { get; } = new(Library, "Game.UI.DeveloperKeys", false); // Keys for testing: noclip (C), stop the time (F2), change the map...
+        public BoolVar SkipReadChestTexts  { get; } = new(Library, "Game.UI.SkipReadChestTexts", false); // The text of a chest is only shown the first time
+        public BoolVar CombatSounds        { get; } = new(Library, "Game.UI.CombatSounds", false); // More sounds in combat than the original has
+        public BoolVar RealInstruments     { get; } = new(Library, "Game.UI.RealInstruments", false); // Music recorded with real instruments
+        public BoolVar WalkToUse           { get; } = new(Library, "Game.UI.WalkToUse", false); // 2D: walk to things instead of "too far away"
+        public BoolVar ShowUsableKey       { get; } = new(Library, "Game.UI.ShowUsableKey", false); // 2D: a key that marks everything that can be used
+        public BoolVar FastSceneKey        { get; } = new(Library, "Game.UI.FastSceneKey", false); // A key that speeds up scenes
+        public BoolVar ItemDetails         { get; } = new(Library, "Game.UI.ItemDetails", false); // Damage, protection, weight and value of the item under the mouse
+        public BoolVar Autosave            { get; } = new(Library, "Game.UI.Autosave", true); // After a change of the map and every ten minutes, see Autosaver
+        public BoolVar SavePictures        { get; } = new(Library, "Game.UI.SavePictures", false); // Small pictures in the list of saved games
+        public BoolVar ContinueButton      { get; } = new(Library, "Game.UI.ContinueButton", false); // Loads the newest saved game right after the start
+        public BoolVar SaveDetails         { get; } = new(Library, "Game.UI.SaveDetails", false); // Date and time in the list of saved games
+        public BoolVar Notebook            { get; } = new(Library, "Game.UI.Notebook", false); // Writes down all texts
+        public BoolVar LargeText           { get; } = new(Library, "Game.UI.LargeText", false); // Bigger letters in conversations and text windows, where there is enough space
+        public IntVar PartyBarSize         { get; } = new(Library, "Game.UI.PartyBarSize", 100); // Percent, the bar with the portraits while walking around
+        public BoolVar ShowFighter         { get; } = new(Library, "Game.UI.ShowFighter", false); // Combat: the portrait of the member who is acting shines
+        public BoolVar ClockAndCompass     { get; } = new(Library, "Game.UI.ClockAndCompass", false); // Clock and compass are always visible, also without the items
+        public BoolVar QuietInBackground   { get; } = new(Library, "Game.UI.QuietInBackground", false); // No sound while another window is active
+        public BoolVar LifeAsNumbers       { get; } = new(Library, "Game.UI.LifeAsNumbers", false); // Life points as a number on the portraits
+        public BoolVar DarkTextWindows     { get; } = new(Library, "Game.UI.DarkTextWindows", false); // Text windows let less of the background through
+        public BoolVar QuietAnimals        { get; } = new(Library, "Game.UI.QuietAnimals", false); // Quieter animals in the background noise
 
         public TransitionsVars Transitions { get; } = new();
         public class TransitionsVars
@@ -102,6 +175,7 @@ public class GameVars
         public class Camera2DVars
         {
             public FloatVar LerpRate    { get; } = new(Library, "Game.Visual.Camera2D.LerpRate", 3.0f);
+            public FloatVar Zoom        { get; } = new(Library, "Game.Visual.Camera2D.Zoom", 3.0f); // Screen pixels per pixel of the graphics
             public FloatVar TileOffsetX { get; } = new(Library, "Game.Visual.Camera2D.TileOffsetX", 0.0f);
             public FloatVar TileOffsetY { get; } = new(Library, "Game.Visual.Camera2D.TileOffsetY", 0.0f);
         }

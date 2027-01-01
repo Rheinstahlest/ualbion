@@ -18,28 +18,18 @@ public class InventorySummaryPage : UiElement // Summary
     {
         _activeMember = activeMember;
 
-        var summarySource = new DynamicText(BuildSummary);
-        var pointsSource = new DynamicText(BuildPoints);
-        var pointsHeadingSource = new DynamicText(BuildPointsHeadings);
+        var summarySource = new DynamicText(BuildSummary, _ => GetVersion());
+        // Positions like in the original
+        var stack = new FixedPositionStacker()
+            .Add(Frame(new FixedSize(123, 39, new UiText(summarySource))), 4, 4, 127, 43)
+            .Add(Frame(new FixedSize(123, 39, new Spacing(0, 0))), 4, 126, 127, 43);
 
-        var stack =
-            new HorizontalStacker(
-                new Spacing(4,0),
-                new VerticalStacker(
-                    new Spacing(0, 4),
-                    new GroupingFrame(new FixedSize(125, 41, new UiText(summarySource))),
-                    new Spacing(0, 80),
-                    new GroupingFrame(
-                        new FixedSize(125, 41,
-                            new HorizontalStacker(
-                                new UiText(pointsHeadingSource),
-                                new Spacing(5,0),
-                                new FixedSize(41, 41,
-                                    new UiText(pointsSource)
-                                ))))
-                ),
-                new Spacing(4,0)
-            );
+        for (int i = 0; i < 4; i++)
+        {
+            int row = i;
+            stack.Add(new UiText(new DynamicText(() => BuildPointsHeading(row), _ => GetVersion())), 6, 129 + 10 * i, 79, 9);
+            stack.Add(new UiText(new DynamicText(() => BuildPoints(row), _ => GetVersion())), 89, 129 + 10 * i, 41, 9);
+        }
 
         _portrait = new UiSpriteElement(SpriteId.None)
         {
@@ -47,7 +37,7 @@ public class InventorySummaryPage : UiElement // Summary
         };
 
         AttachChild(new LayerStacker(
-            new FixedPosition( new Rectangle(0, 25, 135, 145), _portrait),
+            new FixedPosition( new Rectangle(0, 22, 136, 148), _portrait),
             stack));
     }
 
@@ -56,6 +46,20 @@ public class InventorySummaryPage : UiElement // Summary
         var sheet = Assets.LoadSheet(_activeMember.ToSheet());
         _portrait.Id = sheet.PortraitId;
         base.Subscribed();
+    }
+
+    // The texts have to be built again whenever one of the values changes, e.g. after drinking something
+    int GetVersion()
+    {
+        var sheet = TryResolve<IParty>()?[_activeMember]?.Apparent;
+        if (sheet == null)
+            return 1;
+
+        var life = sheet.Combat.LifePoints;
+        var magic = sheet.Magic.SpellPoints;
+        return System.HashCode.Combine(
+            life.Current, life.Max, magic.Current, magic.Max,
+            sheet.Combat.ExperiencePoints, sheet.Combat.TrainingPoints, sheet.Level, sheet.Age);
     }
 
     IEnumerable<TextBlock> BuildSummary()
@@ -69,66 +73,52 @@ public class InventorySummaryPage : UiElement // Summary
         var formatBlocks = tf
             .Format(
                 Assets.LoadStringSafe(Base.SystemText.Inv1_NYearsOldRaceClassLevelN),
-                member.Apparent.Age, member.Apparent.Level).GetBlocks();
+                member.Apparent.Age.Current, member.Apparent.Level).GetBlocks();
 
         foreach (var block in formatBlocks)
             yield return block;
     }
 
-    IEnumerable<TextBlock> BuildPointsHeadings()
+    static ButtonFrame Frame(IUiElement content) => new(content) { State = ButtonState.Pressed };
+
+    IEnumerable<TextBlock> BuildPointsHeading(int row)
     {
         var tf = Resolve<ITextFormatter>();
         var member = Resolve<IParty>()?[_activeMember];
-
-        if (member == null)
+        if (member == null || row == 1 && member.Apparent.Magic.SpellPoints.Max == 0)
             yield break;
 
-        foreach (var block in tf.Format(Base.SystemText.Inv1_LifePoints).GetBlocks())
+        TextId id = row switch
+        {
+            0 => Base.SystemText.Inv1_LifePoints,
+            1 => Base.SystemText.Inv1_SpellPoints,
+            2 => Base.SystemText.Inv1_ExperiencePoints,
+            _ => Base.SystemText.Inv1_TrainingPoints
+        };
+
+        foreach (var block in tf.Format(id).GetBlocks())
         {
             block.ArrangementFlags = TextArrangementFlags.NoWrap;
             block.Alignment = TextAlignment.Right;
             yield return block;
         }
-
-        if (member.Apparent.Magic.SpellPoints.Max > 0)
-        {
-            foreach (var block in tf.Format(Base.SystemText.Inv1_SpellPoints).GetBlocks())
-            {
-                block.ArrangementFlags = TextArrangementFlags.ForceNewLine | TextArrangementFlags.NoWrap;
-                block.Alignment = TextAlignment.Right;
-                yield return block;
-            }
-        }
-        else yield return new TextBlock("") { ArrangementFlags = TextArrangementFlags.ForceNewLine };
-
-        foreach (var block in tf.Format(Base.SystemText.Inv1_ExperiencePoints).GetBlocks())
-        {
-            block.ArrangementFlags = TextArrangementFlags.ForceNewLine | TextArrangementFlags.NoWrap;
-            block.Alignment = TextAlignment.Right;
-            yield return block;
-        }
-
-        foreach (var block in tf.Format(Base.SystemText.Inv1_TrainingPoints).GetBlocks())
-        {
-            block.ArrangementFlags = TextArrangementFlags.ForceNewLine | TextArrangementFlags.NoWrap;
-            block.Alignment = TextAlignment.Right;
-            yield return block;
-        }
     }
 
-    IEnumerable<TextBlock> BuildPoints()
+    IEnumerable<TextBlock> BuildPoints(int row)
     {
-        var member = Resolve<IParty>()[_activeMember];
+        var member = Resolve<IParty>()?[_activeMember];
         if (member == null)
             yield break;
 
-        var lp = member.Apparent.Combat.LifePoints;
+        var combat = member.Apparent.Combat;
         var sp = member.Apparent.Magic.SpellPoints;
-        var flags = TextArrangementFlags.ForceNewLine | TextArrangementFlags.NoWrap;
-
-        yield return new TextBlock($"{lp.Current}/{lp.Max}") { ArrangementFlags = TextArrangementFlags.NoWrap };
-        yield return new TextBlock(sp.Max > 0 ? $"{sp.Current}/{sp.Max}" : "") { ArrangementFlags = flags };
-        yield return new TextBlock($"{member.Apparent.Combat.ExperiencePoints}") { ArrangementFlags = flags };
-        yield return new TextBlock($"{member.Apparent.Combat.TrainingPoints}") { ArrangementFlags = flags };
+        var text = row switch
+        {
+            0 => $"{combat.LifePoints.Current}/{combat.LifePoints.Max}",
+            1 => sp.Max > 0 ? $"{sp.Current}/{sp.Max}" : "",
+            2 => $"{combat.ExperiencePoints}",
+            _ => $"{combat.TrainingPoints}"
+        };
+        yield return new TextBlock(text) { ArrangementFlags = TextArrangementFlags.NoWrap };
     }
 }

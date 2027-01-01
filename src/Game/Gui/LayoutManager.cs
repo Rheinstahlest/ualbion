@@ -102,7 +102,7 @@ public class LayoutManager : ServiceComponent<ILayoutManager>, ILayoutManager
         {
             case DialogPositioning.Center:
                 x = (uiWidth - (int)size.X) / 2;
-                y = (uiHeight - (int)size.Y) / 2;
+                y = Math.Max(0, (uiHeight - (int)size.Y) / 2); // A high one may cover the party bar, but its top has to be visible
                 break;
             case DialogPositioning.Bottom:
                 x = (uiWidth - (int)size.X) / 2;

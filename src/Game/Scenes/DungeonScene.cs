@@ -1,6 +1,7 @@
 using UAlbion.Api.Eventing;
 using UAlbion.Api.Settings;
 using UAlbion.Core;
+using UAlbion.Core.Events;
 using UAlbion.Core.Visual;
 using UAlbion.Formats.Config;
 using UAlbion.Game.Entities;
@@ -15,7 +16,15 @@ public class DungeonScene : Container, IDungeonScene
     public ICamera Camera { get; }
     public DungeonScene() : base(nameof(SceneId.World3D))
     {
-        Camera = AttachChild(new PerspectiveCamera(true));
+        var camera = AttachChild(new PerspectiveCamera(true));
+        Camera = camera;
+        On<BeginFrameEvent>(_ =>
+        {
+            var window = Resolve<IGameWindow>();
+            camera.LensHeight = window.PixelHeight - UiConstants.StatusBarExtents.Height * window.GuiScale * window.PartyBarScale;
+            camera.IsFreeLook = V.Game.Graphics.FreeLook.Read(Resolve<ISettings>());
+            camera.LensScale = V.Game.Graphics.WideView3D.Read(Resolve<ISettings>()) ? 0.5f : 1;
+        });
         AttachChild(new CameraMotion3D(Camera));
     }
 

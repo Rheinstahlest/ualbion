@@ -22,6 +22,19 @@ public sealed class EventChainManager : ServiceComponent<IEventManager>, IEventM
 
     public IReadOnlyList<EventContext> Contexts => _contexts;
     public IReadOnlyList<Breakpoint> Breakpoints => _breakpoints;
+    public bool IsRaisingScriptEvent { get; private set; }
+    public bool IsScriptRunning
+    {
+        get
+        {
+            foreach (var context in _contexts)
+                if (IsScript(context))
+                    return true;
+            return false;
+        }
+    }
+
+    static bool IsScript(EventContext context) => context.EventSet?.Id.Type == AssetType.Script;
 
     public EventChainManager()
     {
@@ -31,9 +44,9 @@ public sealed class EventChainManager : ServiceComponent<IEventManager>, IEventM
         // survive the load, keep showing in /chains, and can fire their remaining events
         // into the NEW game state if their awaited task ever completes (same bug class as
         // the stale-battle-survives-load fix in CombatManager).
-        On<LoadGameEvent>(_ => AbortAllForLoad());
-        On<NewGameEvent>(_ => AbortAllForLoad());
-        On<SyntheticScenarioEvent>(_ => AbortAllForLoad());
+        // Must happen before the new map is loaded: handling LoadGame/NewGame directly ran after
+        // GameState had finished and killed the new game's own chains (e.g. Tom's dream text).
+        On<AbortEventChainsEvent>(_ => AbortAllForLoad());
         Context = new EventContext(new EventSource(AssetId.None, 0), null);
     }
 
@@ -50,6 +63,17 @@ public sealed class EventChainManager : ServiceComponent<IEventManager>, IEventM
             context.Status = EventContextStatus.Complete;
         }
         _contexts.Clear();
+        _startClockWhenDone = false;
+    }
+
+    bool _startClockWhenDone;
+    public bool DeferClockStart()
+    {
+        if (_contexts.Count == 0)
+            return false;
+
+        _startClockWhenDone = true;
+        return true;
     }
 
     public void AddBreakpoint(Breakpoint bp) => _breakpoints.Add(bp);
@@ -169,13 +193,22 @@ public sealed class EventChainManager : ServiceComponent<IEventManager>, IEventM
 
         context.Status = EventContextStatus.Completing;
 
-        if (context.ClockWasRunning)
-            Raise(StartClockEvent.Instance);
+        if (_contexts.Remove(context)) // Otherwise it has been aborted by loading a game
+        {
+            bool startClock = context.ClockWasRunning || _contexts.Count == 0 && _startClockWhenDone;
+            if (_contexts.Count == 0)
+                _startClockWhenDone = false;
 
-        _contexts.Remove(context);
+            if (startClock)
+                Raise(StartClockEvent.Instance); // The clock itself defers it if other chains are still running
+        }
 
-        if (context.Parent != null)
-            Context = context.Parent;
+        // Go back to the events that are still running. Otherwise the texts of the next person would be searched for in
+        // the event set of the last one.
+        var parent = context.Parent;
+        while (parent is { Status: EventContextStatus.Complete })
+            parent = parent.Parent;
+        Context = parent;
 
         context.Status = EventContextStatus.Complete;
     }
@@ -187,7 +220,15 @@ public sealed class EventChainManager : ServiceComponent<IEventManager>, IEventM
     {
         context.Status = EventContextStatus.Waiting;
 
-        var task = RaiseA(asyncEvent);
+        // These changes count as successful unless their handlers find something wrong (MAIN.EXE 0x3dab2, 0x3c40a)
+        if (asyncEvent is ModifyEvent or IDataChangeEvent)
+            context.LastEventResult = true;
+
+        var wasRaisingScriptEvent = IsRaisingScriptEvent;
+        IsRaisingScriptEvent = IsScript(context);
+        AlbionTask task;
+        try { task = RaiseA(asyncEvent); }
+        finally { IsRaisingScriptEvent = wasRaisingScriptEvent; }
 #if DEBUG
         _ = task.Named($"ECM.HandleAsyncEvent for C{context.Id} {context.EventSet.Id}:{context.Node.Id}: {context.Node.Event}");
 #endif
@@ -207,18 +248,11 @@ public sealed class EventChainManager : ServiceComponent<IEventManager>, IEventM
 
         var result = await task;
 
-#if DEBUG
-        // Info($"if ({context.Node.Event}) => {result}");
-#endif
+        Raise(new Diag.BranchResultEvent(boolEvent, result)); // For the session log
         context.Node = result ? branch.Next : branch.NextIfFalse;
 
-        // If a non-query event needs to set this it will have to do it itself. This is to allow
-        // things like chest / door events where different combinations of their IAsyncEvent<bool> result 
-        // and the LastEventResult can mean successful opening, exiting the screen without success or a
-        // trap has been triggered.
-        if (boolEvent is QueryEvent)
-            context.LastEventResult = result;
-
+        // LastEventResult belongs to the actions (chests, doors, fights, changes, ...), which have to set it themselves.
+        // Queries never change it (MAIN.EXE 0x3165c is only called by actions).
         ReadyContext(context);
         return result;
     }

@@ -13,6 +13,13 @@ void main()
 		;
 
 	oNormCoords = iTexCoords;
-	oWorldPosition = vec3(iPosition, 0);
+	oWorldPosition = vec3(0);
+
+	if (uTanHalfWidth > 0) // Like the original, the fragment shader does the rest
+	{
+		oTexPosition = vec2(uYaw, uTilesPerRadian);
+		oNormCoords = vec2(uColour, 0);
+		oWorldPosition = vec3(uTop, uInverseHeight, uTanHalfWidth);
+	}
 }
 

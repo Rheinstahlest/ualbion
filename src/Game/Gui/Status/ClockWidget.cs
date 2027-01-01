@@ -11,7 +11,7 @@ namespace UAlbion.Game.Gui.Status;
 
 public class ClockWidget : Dialog
 {
-    static readonly (int, int) Position  = (5, 74);
+    static readonly (int, int) Position  = (5, 74); // Below the compass and the monster eye
     static readonly (int, int) Size  = (31, 25);
     static readonly (int, int) DigitSize  = (5, 7);
     static readonly (int, int)[] Digits =
@@ -25,9 +25,25 @@ public class ClockWidget : Dialog
     readonly UiSpriteElement[] _digits;
     DateTime _lastTime;
 
+    bool _isCovered; // by a picture
+    bool _isAlways;
+
     public ClockWidget() : base(DialogPositioning.TopLeft)
     {
         On<MinuteElapsedEvent>(_ => Update());
+        On<EngineUpdateEvent>(_ => // The option was changed
+        {
+            bool isAlways = ReadVar(V.Game.Ui.ClockAndCompass);
+            if (isAlways == _isAlways)
+                return;
+            _isAlways = isAlways;
+            Update();
+        });
+        On<CoverMapEvent>(e =>
+        {
+            _isCovered = e.IsCovered;
+            Update();
+        });
         After<SetSpecialItemActiveEvent>(e =>
         {
             if (e.Item == Base.Item.Clock) // Do a one shot update next time the scene is being drawn.
@@ -61,7 +77,7 @@ public class ClockWidget : Dialog
 
     void Update()
     {
-        bool active = ((Resolve<IGameState>()?.ActiveItems ?? 0) & ActiveItems.Clock) != 0;
+        bool active = !_isCovered && (ReadVar(V.Game.Ui.ClockAndCompass) || ((Resolve<IGameState>()?.ActiveItems ?? 0) & ActiveItems.Clock) != 0);
         if (active)
         {
             var time = Resolve<IGameState>().Time;

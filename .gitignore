@@ -55,3 +55,9 @@ mods/UATest/Saves/*.json
 _*
 DumpFunctions.java
 data/exported/
+
+# Our own mods, and build output
+!mods/TomsDiary/
+!mods/CompanionTalk/
+/build/
+/logs/

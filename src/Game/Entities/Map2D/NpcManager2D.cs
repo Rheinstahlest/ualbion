@@ -34,6 +34,14 @@ class NpcManager2D : Component
         On<NpcMoveEvent>(DispatchNpcEvent);
         On<NpcTurnEvent>(DispatchNpcEvent);
         On<NpcUnlockEvent>(DispatchNpcEvent);
+        On<Events.ScriptRunningEvent>(e =>
+        {
+            if (e.IsRunning)
+                return;
+
+            foreach (var npc in _npcs) // The original unlocks everybody at the end of a script (MAIN.EXE 0x43114)
+                npc?.Unlock();
+        });
         // NPC morph events apply live via the NPC component AND are recorded in the
         // map-change collection so they replay when the map is re-entered (previously
         // they were lost on map change — scripts that morph NPCs only worked until
@@ -106,6 +114,8 @@ class NpcManager2D : Component
 
             if (initialise)
                 InitialiseState(npc, state, !game.IsNpcDisabled(_logicalMap.Id, (byte)index), _logicalMap.Events, _logicalMap.TileSize);
+            else
+                state.EventSet = _logicalMap.Events; // Isn't part of a saved game. Without it nobody reacts after loading
         }
 
         // Re-apply persisted NPC sprite/movement changes (change_npc_* map events) on
@@ -190,7 +200,8 @@ class NpcManager2D : Component
             // Only SimpleMsg drives behaviour here. RE 5D: the other MapNpc flag bits are
             // motion/icon metadata (non-behavioral) except 0x40 = collision class 1, which
             // is handled via NpcState.NoClip — so no further mapping is needed.
-            (npc.Flags & MapNpcFlags.SimpleMsg) != 0 ? NpcFlags.SimpleMsg : 0
+            ((npc.Flags & MapNpcFlags.SimpleMsg) != 0 ? NpcFlags.SimpleMsg : 0) |
+            (npc.TriggersZones ? NpcFlags.TriggersZones : 0) // MAIN.EXE 0x3ef06
             ;
 
         state.Unk1A = 0;
@@ -247,6 +258,9 @@ class NpcManager2D : Component
             return;
         }
 
-        npc.Receive(npcEvent, this);
+        if (npc.IsActive)
+            npc.Receive(npcEvent, this);
+        else
+            npc.ReceiveWhileOff(npcEvent);
     }
 }

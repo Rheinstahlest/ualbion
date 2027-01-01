@@ -11,6 +11,7 @@ namespace UAlbion.Game.Gui.Dialogs;
 
 public class TextPromptDialog : ModalDialog
 {
+    const int MaxLength = 25;
     readonly DynamicText _textSource;
     readonly TextBlock _block;
     readonly UiRectangle _cursor;
@@ -21,7 +22,11 @@ public class TextPromptDialog : ModalDialog
         On<CloseWindowEvent>(_ => { Value = null; Close(); });
         On<TextEntryAbortEvent>(_ => { Value = null; Close(); });
         On<IdleClockEvent>(IdleTick);
-        On<TextEntryCharEvent>(e => Value += e.Character);
+        On<TextEntryCharEvent>(e =>
+        {
+            if ((Value?.Length ?? 0) < MaxLength) // The text must stay inside of the field
+                Value += e.Character;
+        });
         On<TextEntryBackspaceEvent>(_ =>
         {
             if (Value.Length > 0)
@@ -32,8 +37,9 @@ public class TextPromptDialog : ModalDialog
         // TextBox: 162x13 (incl. border)
         // Cursor: 5x8, white, period ~280ms
 
+        // Without NoWrap every space would start a new line, because the text field is only as wide as its text
         _block = new TextBlock("");
-        _textSource = new DynamicText( () => [new TextBlock(Value)]);
+        _textSource = new DynamicText(() => [new TextBlock(Value) { ArrangementFlags = TextArrangementFlags.NoWrap }]);
         _cursor = new UiRectangle(CommonColor.Transparent)
         {
             DrawSize = new Vector2(5, 8),

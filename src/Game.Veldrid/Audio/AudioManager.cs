@@ -12,6 +12,7 @@ using UAlbion.Core.Events;
 using UAlbion.Core.Veldrid.Audio;
 using UAlbion.Core.Visual;
 using UAlbion.Formats.Assets;
+using UAlbion.Formats.Assets.Maps;
 using UAlbion.Formats.Ids;
 using UAlbion.Formats.MapEvents;
 using UAlbion.Formats.ScriptEvents;
@@ -21,24 +22,52 @@ namespace UAlbion.Game.Veldrid.Audio;
 
 public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioManager, IDisposable
 {
-    sealed record ActiveSound(AudioSource Source, object Id, int RestartProbability, float BaseVolume = 1.0f);
+    // A sound with a fixed place on the map
+    sealed class Voice
+    {
+        public SimpleAudioSource Source;
+        public object Id;
+        public float BaseVolume;
+        public float TileX;
+        public float TileY;
+        public int RestartChance; // 0 = once, >= 100 = endless, otherwise it gets repeated at random intervals
+        public bool IsLocal; // false = same volume everywhere
+    }
 
+    // A note of the background noise track
+    sealed record WaveVoice(SimpleAudioSource Source, int Channel, int Note, float BaseVolume);
+
+    // Values of the original (MAIN.EXE fcn.000638d5): the volume falls off linearly down to zero at this distance.
+    const float HearingRange2D = 20; // tiles
+    const float HearingRange3D = 12;
+    const float MaxVolume = 127;
+    const int DefaultVolume = 100;
+    const int MaxWaveVoices = 4;
+    const int PercussionChannel = 9;
+    const int BackgroundInstrument = 120; // The wind or murmur that runs all the time, the other instruments are single noises
+    const double RestartCheckSeconds = 0.35; // How often it gets decided whether a random sound is repeated
     const int DefaultSampleRate = 11025;
     public static readonly AssetIdAssetProperty<WaveLibraryId> WaveLibProperty = new("WaveLib", WaveLibraryId.None, x => x);
 
     readonly bool _standalone;
     readonly Dictionary<SampleId, AudioBuffer> _sampleCache = [];
     readonly Dictionary<(SongId, int), AudioBuffer> _waveLibCache = [];
-    readonly List<ActiveSound> _activeSounds = [];
-    readonly Dictionary<int, AudioSource> _ambientLoops = []; // keyed NPC ambient voices (RE 6)
-    readonly Dictionary<int, float> _ambientLoopBaseVolumes = []; // pre-gain volume, for live FX-slider rescale
+    readonly List<Voice> _voices = [];
+    readonly Dictionary<int, Voice> _keyedVoices = []; // The voices belonging to NPCs, also contained in _voices
+    readonly List<WaveVoice> _waveVoices = [];
+    readonly int[] _waveChannelVolumes = Enumerable.Repeat(127, 16).ToArray();
+    readonly Random _random = new();
     readonly ManualResetEvent _doneEvent = new(false);
     readonly AudioDevice _device;
+    Task _thread;
     readonly Lock _syncRoot = new();
 
     StreamingAudioSource _music;
     AlbionMusicGenerator _musicGenerator;
     AmbientSoundPlayer _ambientPlayer;
+    double _restartTimer;
+    bool _reportedError;
+    bool _isQuiet; // The window is in the background
     // Master gains from the options sliders (0..127 in the original's units). Applied as a
     // multiplier on every source at creation, live-rescaled on slider change.
     float _musicGain = 1.0f;
@@ -49,19 +78,41 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         On<SoundEvent>(Play);
         On<SoundEffectEvent>(Play);
         On<WaveLibEvent>(PlayWaveLib);
-        On<SongEvent>(e => PlayMusic(e.SongId));
+        On<WaveLibVolumeEvent>(SetWaveChannelVolume);
+        On<PlayTrackEvent>(e => PlayMusic(e.SongId));
         On<AmbientEvent>(e => PlayAmbient(e.SongId));
         On<StartAmbientLoopEvent>(StartAmbientLoop);
         On<StopAmbientLoopEvent>(e => StopAmbientLoop(e.Key));
         On<MoveAmbientLoopEvent>(MoveAmbientLoop);
+        On<StopSoundsEvent>(_ => { lock (_syncRoot) StopVoices(); });
         On<MuteEvent>(_ => StopAll());
+        On<PauseAudioEvent>(e => Try(() => SetPaused(e.IsPaused)));
+        On<ListSoundsEvent>(_ =>
+        {
+            foreach (var line in ActiveSounds)
+                Info(line);
+        });
+        On<UAlbion.Core.Veldrid.Events.FocusLostEvent>(_ =>
+        {
+            if (!ReadVar(V.Game.Ui.QuietInBackground))
+                return;
+            _isQuiet = true;
+            Try(() => SetPaused(true));
+        });
+        On<UAlbion.Core.Veldrid.Events.FocusGainedEvent>(_ =>
+        {
+            if (!_isQuiet)
+                return;
+            _isQuiet = false;
+            Try(() => SetPaused(false));
+        });
         On<QuitEvent>(_ => _doneEvent.Set());
         On<SetMusicVolumeEvent>(e => SetMusicGain(e.Value / 127.0f));
         On<SetFxVolumeEvent>(e => SetFxGain(e.Value / 127.0f));
 
         _standalone = standalone;
         _device = new AudioDevice();
-        _device.DistanceModel = DistanceModel.InverseDistance;
+        _device.DistanceModel = DistanceModel.None;
     }
 
     void SetMusicGain(float gain)
@@ -79,11 +130,10 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         _fxGain = Math.Clamp(gain, 0f, 1f);
         lock (_syncRoot)
         {
-            foreach (var sound in _activeSounds)
-                sound.Source.Volume = sound.BaseVolume * _fxGain;
-            foreach (var kvp in _ambientLoopBaseVolumes)
-                if (_ambientLoops.TryGetValue(kvp.Key, out var source))
-                    source.Volume = kvp.Value * _fxGain;
+            foreach (var voice in _voices)
+                UpdateVoice(voice);
+            foreach (var voice in _waveVoices)
+                voice.Source.Volume = GetWaveVolume(voice);
         }
     }
 
@@ -95,14 +145,14 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         _fxGain = Math.Clamp(ReadVar(V.User.Audio.FxVolume) / 127.0f, 0f, 1f);
 
         _doneEvent.Reset();
-        Task.Run(AudioThread);
+        _thread = Task.Run(AudioThread);
         base.Subscribed();
     }
 
     protected override void Unsubscribed()
     {
         _doneEvent.Set();
-        base.Subscribed();
+        base.Unsubscribed();
     }
 
     AudioBuffer GetBuffer(SampleId id)
@@ -127,6 +177,22 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         }
     }
 
+    // Every problem of the sound card ends here: a missing sound is no reason to lose all the others.
+    void Try(Action action)
+    {
+        try
+        {
+            lock (_syncRoot)
+                action();
+        }
+        catch (AudioException e)
+        {
+            if (!_reportedError)
+                Error($"Audio error: {e.Message}");
+            _reportedError = true;
+        }
+    }
+
     AudioBuffer GetBuffer(SongId songId, int instrument)
     {
         var key = (songId, instrument);
@@ -135,12 +201,9 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
             if (_waveLibCache.TryGetValue(key, out AudioBuffer buffer))
                 return buffer;
             var songInfo = Assets.GetAssetInfo(songId);
-            var waveLibId = songInfo.GetProperty(WaveLibProperty);
-            if (waveLibId.IsNone)
-            {
-                Info($"Song {songId} has no associated wave library");
-                return null;
-            }
+            var waveLibId = songInfo?.GetProperty(WaveLibProperty) ?? WaveLibraryId.None;
+            if (waveLibId.IsNone) // In the original the wave library always has the same number as the song
+                waveLibId = WaveLibraryId.From((Base.WaveLibrary)songId.Id);
 
             var waveLibrary = Assets.LoadWaveLib(waveLibId)?[instrument];
             if (waveLibrary == null)
@@ -157,118 +220,212 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         }
     }
 
-    void PlayWaveLib(WaveLibEvent e)
+    void PlayWaveLib(WaveLibEvent e) => Try(() =>
     {
+        if (e.Velocity == 0) // The note ends. Percussion instruments are always played to the end.
+        {
+            if (e.Channel == PercussionChannel)
+                return;
+
+            for (int i = _waveVoices.Count - 1; i >= 0; i--)
+                if (_waveVoices[i].Channel == e.Channel && _waveVoices[i].Note == e.Note)
+                    StopWaveVoice(i);
+
+            return;
+        }
+
         var buffer = GetBuffer(e.SongId, e.Instrument);
         if (buffer == null)
             return;
 
+        if (_waveVoices.Count >= MaxWaveVoices)
+            StopWaveVoice(0);
+
         var source = _device.CreateSource(buffer);
-        float baseVolume = e.Velocity == 0 ? 0.4f : 0.4f * (e.Velocity / 255.0f);
-        source.Volume = baseVolume * _fxGain;
+        float baseVolume = Math.Min(e.Velocity, MaxVolume) / MaxVolume * GetAnimalVolume(e.Instrument);
         source.SourceRelative = true;
 
-        var active = new ActiveSound(source, (e.SongId, e.Instrument), 0, baseVolume);
-        active.Source.Play();
-        lock (_syncRoot)
-            _activeSounds.Add(active);
+        int rootKey = GetRootKey(e.SongId, e.Instrument);
+        if (e.Channel != PercussionChannel && rootKey > 0 && rootKey != e.Note)
+            source.Pitch = Math.Clamp(MathF.Pow(2, (e.Note - rootKey) / 12.0f), 0.1f, 8.0f);
+
+        var voice = new WaveVoice(source, e.Channel, e.Note, baseVolume);
+        source.Volume = GetWaveVolume(voice);
+        source.Play();
+        _waveVoices.Add(voice);
+    });
+
+    void SetWaveChannelVolume(WaveLibVolumeEvent e) => Try(() =>
+    {
+        _waveChannelVolumes[e.Channel & 0xf] = e.Volume;
+        foreach (var voice in _waveVoices)
+            if (voice.Channel == e.Channel)
+                voice.Source.Volume = GetWaveVolume(voice);
+    });
+
+    float GetWaveVolume(WaveVoice voice) => voice.BaseVolume * _waveChannelVolumes[voice.Channel & 0xf] / MaxVolume * _fxGain;
+
+    // Optional, the original plays the animals of the background noise at full volume everywhere.
+    float GetAnimalVolume(int instrument)
+    {
+        if (instrument == BackgroundInstrument || !ReadVar(V.Game.Ui.QuietAnimals))
+            return 1;
+
+        var map = TryResolve<IMapManager>()?.Current?.MapData;
+        if (map == null || (map.Flags & MapFlags.TorontoAutomap) != 0) // There are only machines on the Toronto
+            return 1;
+
+        bool isOutside = map.LightingMode == MapLightingMode.DayNightCycle;
+        if (map.MapType == MapType.ThreeD)
+            return isOutside ? 0.5f : 1; // Leave the noises of the dungeons alone
+
+        return isOutside ? 0.7f : 0.3f;
+    }
+
+    int GetRootKey(SongId songId, int instrument)
+        => Assets.LoadWaveLib(WaveLibraryId.From((Base.WaveLibrary)songId.Id))?[instrument] is WaveLibSample sample
+            ? sample.Type
+            : 0;
+
+    void StopWaveVoice(int index)
+    {
+        var voice = _waveVoices[index];
+        _waveVoices.RemoveAt(index);
+        voice.Source.Stop();
+        voice.Source.Dispose();
     }
 
     void Play(ISoundEvent e)
     {
-        if (e.Mode == SoundMode.Silent)
+        if (e.Mode == SoundMode.Silent) // Changes the music, see MapMusic
             return;
 
-        var buffer = GetBuffer(e.SoundId);
-        if (buffer == null)
+        var source = (Context as EventContext)?.Source;
+        bool isLocal = e.Mode == SoundMode.LocalLoop && source?.AssetId.Type == AssetType.Map;
+        float x = source?.X + 0.5f ?? 0;
+        float y = source?.Y + 0.5f ?? 0;
+
+        if (e.SoundId.IsNone) // A local sound without a sample switches off the sounds at this place
+        {
+            if (isLocal)
+                Try(() => StopVoices(v => v.IsLocal && Math.Abs(v.TileX - x) < 0.1f && Math.Abs(v.TileY - y) < 0.1f));
             return;
+        }
 
-        var context = (EventContext)Context;
-        var map = Resolve<IMapManager>()?.Current;
-        var tileSize = map?.TileSize ?? Vector3.One;
+        float volume = e.Volume == 0 ? DefaultVolume : e.Volume;
+        if (!isLocal && e.RestartProbability > 0) // Here it's a random variation
+            volume += (_random.NextSingle() - 0.5f) * e.RestartProbability;
 
-        var source = _device.CreateSource(buffer);
-        float baseVolume = e.Volume == 0 ? 1.0f : e.Volume / 255.0f;
-        source.Volume = baseVolume * _fxGain;
-        source.Looping = e.Mode == SoundMode.LocalLoop;
-        source.Position = tileSize * new Vector3(context.Source.X, context.Source.Y, 0.0f);
-        source.SourceRelative = context.Source.AssetId.Type != AssetType.Map; // If we couldn't localise the sound then play it at (0,0) relative to the player.
-        source.ReferenceDistance = 1.0f * tileSize.X;
-        source.RolloffFactor = 4.0f;
-
-        if (e.FrequencyOverride != 0)
-            source.Pitch = (float)e.FrequencyOverride / buffer.SamplingRate;
-
-        var active = new ActiveSound(
-            source,
-            e.SoundId,
-            e.RestartProbability);
-
-        active.Source.Play();
-        lock (_syncRoot)
-            _activeSounds.Add(active);
+        AddVoice(e.SoundId, new Voice
+        {
+            Id = e.SoundId,
+            BaseVolume = Math.Clamp(volume / MaxVolume, 0, 1),
+            TileX = x,
+            TileY = y,
+            RestartChance = isLocal ? e.RestartProbability : 0,
+            IsLocal = isLocal
+        }, e.FrequencyOverride);
     }
 
-    // --- Keyed ambient NPC voices (RE 6 fcn.0004356a/fcn.00062f60) ---
+    Voice AddVoice(SampleId sampleId, Voice voice, int sampleRate)
+    {
+        Voice result = null;
+        Try(() =>
+        {
+            var buffer = GetBuffer(sampleId);
+            if (buffer == null)
+                return;
+
+            voice.Source = _device.CreateSource(buffer);
+            voice.Source.SourceRelative = true; // Volume and direction are calculated in UpdateVoice
+            voice.Source.Looping = voice.RestartChance >= 100;
+            if (sampleRate != 0)
+                voice.Source.Pitch = Math.Clamp(sampleRate, 1000, 44100) / (float)buffer.SamplingRate;
+
+            _voices.Add(voice);
+            UpdateVoice(voice);
+            voice.Source.Play();
+            result = voice;
+        });
+        return result;
+    }
+
+    // --- Sounds of the NPCs, identified by a key ---
 
     void StartAmbientLoop(StartAmbientLoopEvent e)
     {
         lock (_syncRoot)
-        {
-            if (_ambientLoops.ContainsKey(e.Key))
+            if (e.RestartChance > 0 && _keyedVoices.ContainsKey(e.Key))
                 return; // already running — do not restart (matches the original)
-        }
 
-        var buffer = GetBuffer(e.Sample);
-        if (buffer == null)
-            return;
-
-        var tileSize = Resolve<IMapManager>()?.Current?.TileSize ?? Vector3.One;
-        var source = _device.CreateSource(buffer);
-        float baseVolume = Math.Clamp(e.Volume, 0f, 1f);
-        source.Volume = baseVolume * _fxGain;
-        source.Looping = e.Looping;
-        source.SourceRelative = false; // localised at the NPC
-        source.Position = tileSize * new Vector3(e.TileX, e.TileY, 0f);
-        source.ReferenceDistance = tileSize.X;
-        // Radius (world units) → rolloff: larger radius carries further (gentler rolloff).
-        source.RolloffFactor = e.Radius > 0 ? Math.Max(0.5f, 4000f / e.Radius) : 4.0f;
-        source.Play();
-
-        if (e.Looping)
+        var voice = AddVoice(e.Sample, new Voice
         {
+            Id = $"npc{e.Key}:{e.Sample}",
+            BaseVolume = Math.Clamp(e.Volume * 100 / MaxVolume, 0, 1),
+            TileX = e.TileX + 0.5f,
+            TileY = e.TileY + 0.5f,
+            RestartChance = e.RestartChance,
+            IsLocal = true
+        }, e.SampleRate);
+
+        if (voice != null && e.RestartChance > 0)
             lock (_syncRoot)
-            {
-                _ambientLoops[e.Key] = source;
-                _ambientLoopBaseVolumes[e.Key] = baseVolume;
-            }
-        }
-        else
-        {
-            // One-shot (e.g. chase alert): track in _activeSounds so the update loop reaps it.
-            lock (_syncRoot)
-                _activeSounds.Add(new ActiveSound(source, $"ambient1shot:{e.Key}", 0, baseVolume));
-        }
+                _keyedVoices[e.Key] = voice;
     }
 
-    void StopAmbientLoop(int key)
+    void StopAmbientLoop(int key) => Try(() =>
     {
-        lock (_syncRoot)
-        {
-            if (_ambientLoops.Remove(key, out var source))
-                source.Stop();
-            _ambientLoopBaseVolumes.Remove(key);
-        }
-    }
+        if (_keyedVoices.TryGetValue(key, out var voice))
+            StopVoices(x => x == voice);
+    });
 
     void MoveAmbientLoop(MoveAmbientLoopEvent e)
     {
-        var tileSize = Resolve<IMapManager>()?.Current?.TileSize ?? Vector3.One;
         lock (_syncRoot)
         {
-            if (_ambientLoops.TryGetValue(e.Key, out var source))
-                source.Position = tileSize * new Vector3(e.TileX, e.TileY, 0f);
+            if (!_keyedVoices.TryGetValue(e.Key, out var voice))
+                return;
+
+            voice.TileX = e.TileX + 0.5f;
+            voice.TileY = e.TileY + 0.5f;
         }
+    }
+
+    void StopVoices(Func<Voice, bool> predicate = null)
+    {
+        for (int i = _voices.Count - 1; i >= 0; i--)
+        {
+            var voice = _voices[i];
+            if (predicate != null && !predicate(voice))
+                continue;
+
+            _voices.RemoveAt(i);
+            foreach (var key in _keyedVoices.Where(x => x.Value == voice).Select(x => x.Key).ToList())
+                _keyedVoices.Remove(key);
+
+            voice.Source.Stop();
+            voice.Source.Dispose();
+        }
+    }
+
+    // Volume and stereo position, just like the original calculates them
+    void UpdateVoice(Voice voice)
+    {
+        if (!voice.IsLocal)
+        {
+            voice.Source.Volume = voice.BaseVolume * _fxGain;
+            return;
+        }
+
+        float dx = voice.TileX - _listenerX;
+        float dy = voice.TileY - _listenerY;
+        float distance = MathF.Sqrt(dx * dx + dy * dy) / _hearingRange;
+        voice.Source.Volume = voice.BaseVolume * _fxGain * Math.Max(0, 1 - distance);
+
+        // Component to the right of the viewing direction. The balance reaches its maximum at half of the range.
+        float right = (dx * MathF.Cos(_listenerYaw) - dy * MathF.Sin(_listenerYaw)) / _hearingRange;
+        float pan = Math.Clamp(right * 2, -1, 1);
+        voice.Source.Position = new Vector3(pan, 0, -MathF.Sqrt(1 - pan * pan));
     }
 
     void PlayMusic(SongId songId)
@@ -276,9 +433,11 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         if (_musicGenerator?.SongId == songId)
             return;
 
-        lock (_syncRoot)
+        Try(() =>
         {
             StopMusic();
+            if (songId.IsNone)
+                return;
 
             _musicGenerator = AttachChild(new AlbionMusicGenerator(songId));
 
@@ -289,24 +448,34 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
             _music.Position = Vector3.Zero;
 
             _music.Play();
-        }
+        });
     }
 
     void PlayAmbient(SongId songId)
     {
-        lock (_syncRoot)
+        if (_ambientPlayer != null && _ambientPlayer.SongId == songId)
+            return;
+
+        Try(() =>
         {
             StopAmbient();
             if (songId.IsNone) // AmbientEvent(None) = stop the bed (combat entry, game over)
                 return;
             _ambientPlayer = AttachChild(new AmbientSoundPlayer(songId));
-        }
+        });
     }
 
     void StopAmbient()
     {
-        Info($"Stopping ambient playback ({_ambientPlayer?.SongId})");
-        _ambientPlayer?.Remove();
+        if (_ambientPlayer == null)
+            return;
+
+        Info($"Stopping ambient playback ({_ambientPlayer.SongId})");
+        _ambientPlayer.Remove();
+        _ambientPlayer = null;
+        while (_waveVoices.Count > 0)
+            StopWaveVoice(_waveVoices.Count - 1);
+        Array.Fill(_waveChannelVolumes, 127);
     }
 
     void StopMusic()
@@ -328,19 +497,7 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
         {
             StopAmbient();
             StopMusic();
-            foreach (var sound in _activeSounds)
-            {
-                sound.Source.Stop();
-                sound.Source.Dispose();
-            }
-            _activeSounds.Clear();
-
-            foreach (var source in _ambientLoops.Values)
-            {
-                source.Stop();
-                source.Dispose();
-            }
-            _ambientLoops.Clear();
+            StopVoices();
 
             foreach (var sample in _sampleCache.Values)
                 sample?.Dispose();
@@ -350,83 +507,133 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
 
     void AudioThread()
     {
-        while (!_doneEvent.WaitOne((int)(ReadVar(V.Game.Audio.PollIntervalSeconds) * 1000)))
+        float interval = ReadVar(V.Game.Audio.PollIntervalSeconds);
+        while (!_doneEvent.WaitOne((int)(interval * 1000)))
         {
             if (_standalone)
                 Raise(BeginFrameEvent.Instance);
 
-            lock (_syncRoot) // Reap any dead sounds and update any streaming sources
+            try
             {
-                for (int i = 0; i < _activeSounds.Count;)
-                {
-                    var sound = _activeSounds[i];
-                    if (!sound.Source.Looping && sound.Source.State == SourceState.Stopped)
-                    {
-                        sound.Source.Dispose();
-                        _activeSounds.RemoveAt(i);
-                    }
-                    else
-                    {
-                        if (sound.Source is StreamingAudioSource stream)
-                            stream.CycleBuffers();
-
-                        i++;
-                    }
-                }
-
-                _music?.CycleBuffers();
+                UpdateListener();
+                Try(() => UpdateSounds(interval));
             }
-
-            // #59: only track the listener to the camera while a WORLD scene is active. Opening the
-            // inventory/menu/combat flips the active scene (and ICameraProvider.Camera with it),
-            // which jerked the positional-audio balance. Freeze the listener otherwise so ambient
-            // sources keep their relative position.
-            var sceneId = TryResolve<UAlbion.Game.State.ISceneManager>()?.ActiveSceneId;
-            if (sceneId is UAlbion.Game.Scenes.SceneId.World3D)
+#pragma warning disable CA1031 // Without this thread there is neither music nor sound, so it has to survive everything
+            catch (Exception e)
+#pragma warning restore CA1031
             {
-                // In 3D the camera IS the player's head, so it's the correct listener.
-                var camera = TryResolve<ICameraProvider>()?.Camera;
-                if (camera != null)
-                    _device.Listener.Position = camera.Position;
-            }
-            else if (sceneId is UAlbion.Game.Scenes.SceneId.World2D)
-            {
-                // #60: in 2D the camera looks straight down from a fixed height, so using it as the
-                // listener adds that constant height to every source distance - sounds never get
-                // genuinely close and the proximity falloff is wrong. Put the listener on the party in
-                // the same tile*tileSize space the sources use (see Play()), so approaching a source
-                // actually raises its volume, matching the original.
-                var party = TryResolve<UAlbion.Game.State.IParty>();
-                var map = TryResolve<IMapManager>()?.Current;
-                var leader = party?.Leader;
-                if (leader != null && map != null)
-                {
-                    var p = leader.GetPosition();
-                    var ts = map.TileSize;
-                    _device.Listener.Position = new Vector3(p.X * ts.X, p.Y * ts.Y, 0);
-                }
+                if (!_reportedError)
+                    Error($"Audio error: {e}");
+                _reportedError = true;
             }
         }
 
-        StopAll();
+        Try(StopAll);
+    }
+
+    bool _isPaused;
+    void SetPaused(bool isPaused)
+    {
+        if (_isPaused == isPaused)
+            return;
+
+        _isPaused = isPaused;
+        if (_ambientPlayer != null)
+            _ambientPlayer.IsActive = !isPaused;
+
+        foreach (var source in _voices.Select(x => x.Source).Concat(_waveVoices.Select(x => x.Source)))
+        {
+            if (isPaused && source.State == SourceState.Playing)
+                source.Pause();
+            else if (!isPaused && source.State == SourceState.Paused)
+                source.Play();
+        }
+
+        if (isPaused) _music?.Pause();
+        else _music?.Play();
+    }
+
+    void UpdateSounds(float interval)
+    {
+        if (_isPaused)
+            return;
+
+        // The music comes first: whatever happens to a sound effect, it has to be supplied with data.
+        _music?.CycleBuffers();
+
+        _restartTimer += interval;
+        bool restartCheck = _restartTimer >= RestartCheckSeconds;
+        if (restartCheck)
+            _restartTimer = 0;
+
+        for (int i = _voices.Count - 1; i >= 0; i--)
+        {
+            var voice = _voices[i];
+            UpdateVoice(voice);
+            if (voice.Source.Looping || voice.Source.State != SourceState.Stopped)
+                continue;
+
+            if (voice.RestartChance == 0)
+                StopVoices(x => x == voice);
+            else if (restartCheck && _random.Next(100) <= voice.RestartChance)
+                voice.Source.Play();
+        }
+
+        for (int i = _waveVoices.Count - 1; i >= 0; i--)
+            if (_waveVoices[i].Source.State == SourceState.Stopped)
+                StopWaveVoice(i);
+    }
+
+    float _listenerX;
+    float _listenerY;
+    float _listenerYaw; // Positive = to the left, 0 = north
+    float _hearingRange = HearingRange2D;
+
+    void UpdateListener() // In tiles
+    {
+        // #59: only track the listener while a WORLD scene is active. Opening the inventory/menu/combat
+        // flips the active scene (and ICameraProvider.Camera with it). Freeze the listener otherwise so
+        // that the sounds keep their relative position.
+        var sceneId = TryResolve<UAlbion.Game.State.ISceneManager>()?.ActiveSceneId;
+        var map = TryResolve<IMapManager>()?.Current;
+        if (map == null)
+            return;
+
+        if (sceneId is UAlbion.Game.Scenes.SceneId.World3D)
+        {
+            // In 3D the camera IS the player's head, so it's the correct listener.
+            if (TryResolve<ICameraProvider>()?.Camera is not { } camera)
+                return;
+
+            _listenerX = camera.Position.X / map.TileSize.X;
+            _listenerY = camera.Position.Z / map.TileSize.Z;
+            _listenerYaw = camera.Yaw;
+            _hearingRange = HearingRange3D;
+        }
+        else if (sceneId is UAlbion.Game.Scenes.SceneId.World2D)
+        {
+            // #60: in 2D the camera looks straight down from a fixed height, so the party is the listener
+            if (TryResolve<UAlbion.Game.State.IParty>()?.Leader is not { } leader)
+                return;
+
+            var position = leader.GetPosition();
+            _listenerX = position.X + 0.5f;
+            _listenerY = position.Y + 0.5f;
+            _listenerYaw = 0;
+            _hearingRange = HearingRange2D;
+        }
     }
 
     public IList<string> ActiveSounds
     {
         get
         {
-            var camera = TryResolve<ICameraProvider>()?.Camera;
-            var position = camera?.Position ?? Vector3.Zero;
-
             lock (_syncRoot)
             {
-                return _activeSounds
-                    .Select(x =>
-                    {
-                        var distance = (x.Source.Position - position).Length();
-                        return
-                            $"{x.Id} {x.Source.Looping} {x.Source.State} {x.Source.Volume} {x.Source.Pitch} {distance} -> {x.Source.Position}";
-                    })
+                return _voices
+                    .Select(x => $"{x.Id} ({x.TileX}, {x.TileY}) restart {x.RestartChance} {x.Source.State} volume {x.Source.Volume:F2} of {x.BaseVolume:F2} pitch {x.Source.Pitch:F2}")
+                    .Concat(_waveVoices.Select(x => $"background noise {x.Channel}/{x.Note} {x.Source.State} volume {x.Source.Volume:F2} pitch {x.Source.Pitch:F2}"))
+                    .Append($"music {_musicGenerator?.SongId} {_music?.State} / background noise {_ambientPlayer?.SongId}")
                     .ToList();
             }
         }
@@ -434,7 +641,12 @@ public sealed class AudioManager : GameServiceComponent<IAudioManager>, IAudioMa
 
     public void Dispose()
     {
-        _doneEvent?.Dispose();
+        // The thread must not use the device any more when it is closed, otherwise the game crashes on exit
+        _doneEvent.Set();
+        if (_thread != null && !_thread.Wait(2000))
+            return;
+
+        _doneEvent.Dispose();
         _music?.Dispose();
         _device.Dispose();
     }

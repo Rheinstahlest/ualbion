@@ -52,6 +52,43 @@ public sealed class SelectionHandler3D : GameComponent
         });
     }
 
+    bool _isTileHit;
+
+    /// <summary>Can the party do something with the tile under the mouse?</summary>
+    public bool IsActionAvailable
+    {
+        get
+        {
+            if (!_isTileHit)
+                return false;
+
+            double distance = GetDistance();
+            if (_map.GetOffsetZone(_lastTileX, _lastTileY) is { Node: not null } zone && InteractionReach.HasAction(zone.Trigger, distance))
+                return true;
+
+            if (distance > InteractionReach.Talk || TryResolve<IGameState>() is not { Loaded: true } state)
+                return false;
+
+            for (int i = 0; i < state.Npcs.Count; i++)
+            {
+                var npc = state.Npcs[i];
+                if (npc != null && !npc.Id.IsNone && npc.X == _lastTileX && npc.Y == _lastTileY && !state.IsNpcDisabled(MapId.None, (byte)i))
+                    return BuildNpcInteraction(npc, TryResolve<UAlbion.Formats.IAssetManager>()) != null;
+            }
+
+            return false;
+        }
+    }
+
+    double GetDistance()
+    {
+        if (!ReadVar(V.Game.Ui.ContextMenuReachLimit) || TryResolve<IParty>()?.Leader?.GetPosition() is not { } leader)
+            return 0;
+
+        double dx = _lastTileX + 0.5 - leader.X, dy = _lastTileY + 0.5 - leader.Z;
+        return Math.Round(Math.Sqrt(dx * dx + dy * dy));
+    }
+
     void OnSelect(WorldCoordinateSelectEvent e)
     {
         // The select ray is parameterised FAR-PLANE-FIRST: e.Origin sits on the far plane
@@ -102,9 +139,10 @@ public sealed class SelectionHandler3D : GameComponent
                 bool npcHere = false;
                 if (npcs != null)
                 {
-                    foreach (var npc in npcs)
+                    for (int n = 0; n < npcs.Count; n++)
                     {
-                        if (npc != null && !npc.Id.IsNone && npc.X == tileX && npc.Y == tileY)
+                        var npc = npcs[n];
+                        if (npc != null && !npc.Id.IsNone && npc.X == tileX && npc.Y == tileY && !state.IsNpcDisabled(MapId.None, (byte)n))
                         {
                             npcHere = true;
                             break;
@@ -133,6 +171,7 @@ public sealed class SelectionHandler3D : GameComponent
             }
         }
 
+        _isTileHit = hit;
         if (!hit)
         {
             // Nothing solid in range; still register the handler so right-click anywhere
@@ -178,61 +217,46 @@ public sealed class SelectionHandler3D : GameComponent
         var heading = S(Base.SystemText.MapPopup_Environment);
         var options = new List<ContextMenuOption>();
 
+        // Same limits as on the 2D maps: examine up to 4 tiles away, talk 3, everything else 2 (MAIN.EXE 0x1f70a)
+        double reachDist = GetDistance();
+        bool InReach(int maxTiles) => reachDist <= maxTiles;
+
         var zone = _map.GetOffsetZone(_lastTileX, _lastTileY);
         if (zone?.Chain != null && zone.Node != null)
         {
-            if ((zone.Trigger & TriggerTypes.Examine) != 0)
+            // In the original the possible actions are always in the menu, and if the tile is too far away for one of them
+            // then it only says so (MAIN.EXE 0x21b44).
+            void AddVerb(TriggerTypes trigger, TextId text, int maxTiles, IEvent action)
             {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_Examine),
-                    new TriggerMapTileEvent(TriggerType.Examine, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
+                if ((zone.Trigger & trigger) == 0)
+                    return;
+
+                if (!InReach(maxTiles))
+                    action = new DescriptionTextEvent(tf.Format(Base.SystemText.MapPopup_TooFarAway2));
+                options.Add(new ContextMenuOption(S(text), action, ContextMenuGroup.Actions));
             }
 
-            if ((zone.Trigger & TriggerTypes.Manipulate) != 0)
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_Manipulate),
-                    new TriggerMapTileEvent(TriggerType.Manipulate, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
+            AddVerb(TriggerTypes.Examine,    Base.SystemText.MapPopup_Examine,    4, new TriggerMapTileEvent(TriggerType.Examine,    zone.X, zone.Y));
+            AddVerb(TriggerTypes.Manipulate, Base.SystemText.MapPopup_Manipulate, 2, new TriggerMapTileEvent(TriggerType.Manipulate, zone.X, zone.Y));
+            AddVerb(TriggerTypes.Take,       Base.SystemText.MapPopup_Take,       2, new TriggerMapTileEvent(TriggerType.Take,       zone.X, zone.Y));
+            AddVerb(TriggerTypes.TalkTo,     Base.SystemText.MapPopup_TalkTo,     3, new TriggerMapTileEvent(TriggerType.TalkTo,     zone.X, zone.Y));
+            AddVerb(TriggerTypes.UseItem,    Base.SystemText.MapPopup_UseItem,    2, new UseItemOnMapEvent(zone.X, zone.Y));
+        }
 
-            if ((zone.Trigger & TriggerTypes.Take) != 0)
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_Take),
-                    new TriggerMapTileEvent(TriggerType.Take, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
-
-            if ((zone.Trigger & TriggerTypes.TalkTo) != 0)
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_TalkTo),
-                    new TriggerMapTileEvent(TriggerType.TalkTo, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
-
-            // Use-item (B4): offered only when holding an item and the zone accepts it
-            // (3D tool puzzles — Toronto endgame). DungeonMap carries the held item into the
-            // UseItem trigger's EventSource for the zone chain's query used_item.
-            if ((zone.Trigger & TriggerTypes.UseItem) != 0
-                && !(TryResolve<UAlbion.Game.State.Player.IInventoryManager>()?.ItemInHand.Item.IsNone ?? true))
-            {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.MapPopup_UseItem),
-                    new TriggerMapTileEvent(TriggerType.UseItem, zone.X, zone.Y),
-                    ContextMenuGroup.Actions));
-            }
+        if (TryResolve<IRandomChests>()?.Find(_map, _lastTileX, _lastTileY) is { } chest) // Mod
+        {
+            IEvent action = InReach(2) ? chest : new DescriptionTextEvent(tf.Format(Base.SystemText.MapPopup_TooFarAway2));
+            options.Add(new ContextMenuOption(new RainbowText(S(Base.SystemText.MapPopup_Manipulate)), action, ContextMenuGroup.Actions));
         }
 
         // NPC on the selected tile → talk option (the 3D counterpart of Npc2D.OnRightClick).
         var state = TryResolve<IGameState>();
         if (state?.Loaded == true)
         {
-            foreach (var npc in state.Npcs)
+            for (int n = 0; n < state.Npcs.Count; n++)
             {
-                if (npc == null || npc.Id.IsNone)
+                var npc = state.Npcs[n];
+                if (npc == null || npc.Id.IsNone || state.IsNpcDisabled(MapId.None, (byte)n))
                     continue;
                 if (npc.X != _lastTileX || npc.Y != _lastTileY)
                     continue;
@@ -240,6 +264,12 @@ public sealed class SelectionHandler3D : GameComponent
                 var talkEvent = BuildNpcInteraction(npc, TryResolve<UAlbion.Formats.IAssetManager>());
                 if (talkEvent != null)
                 {
+                    if (ReadVar(V.Game.Ui.ContextMenuReachLimit) && TryResolve<IParty>()?.Leader?.GetPosition() is { } party)
+                    {
+                        var partyTile = new Vector2(MathF.Floor(party.X), MathF.Floor(party.Z));
+                        talkEvent = TalkRange.Check(talkEvent, partyTile, new Vector2(npc.X, npc.Y), tf);
+                    }
+
                     options.Add(new ContextMenuOption(
                         S(Base.SystemText.MapPopup_TalkTo),
                         talkEvent,
@@ -253,6 +283,11 @@ public sealed class SelectionHandler3D : GameComponent
         // cities (0) get Wait instead, interiors (3) get neither — see SelectionHandler2D.
         var restMode = Resolve<IMapManager>().Current?.MapData?.RestMode
                        ?? UAlbion.Formats.Assets.Maps.RestMode.NoResting;
+        options.Add(new ContextMenuOption(
+            S(Base.SystemText.MapPopup_Map),
+            new ShowAutomapEvent(),
+            ContextMenuGroup.Actions2));
+
         switch (restMode)
         {
             case UAlbion.Formats.Assets.Maps.RestMode.Wait:
@@ -271,11 +306,6 @@ public sealed class SelectionHandler3D : GameComponent
             default:
                 break; // RestMode.NoResting: no option (interiors)
         }
-
-        options.Add(new ContextMenuOption(
-            S(Base.SystemText.MapPopup_Map),
-            new ShowAutomapEvent(),
-            ContextMenuGroup.System));
 
         options.Add(new ContextMenuOption(
             S(Base.SystemText.MapPopup_MainMenu),

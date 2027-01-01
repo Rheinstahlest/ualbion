@@ -1,0 +1,9 @@
+tileset;image;map;light_r;light_g;light_b;strength;radius;flicker;density_r;density_g;density_b;note
+6;1404;;255;165;75;0,35;4,5;1;;;;Candles on a wall, 2
+6;1416;;255;165;75;0,35;4,5;1;;;;Candles on a wall, 3
+6;2854;;255;165;75;0,35;4,5;1;;;;Candles, upper part of a holder
+6;2858;;255;165;75;0,35;4,5;1;;;;Candle holder
+6;2866;;255;165;75;0,35;4,5;1;;;;Candle holder at the side
+6;2871;;255;165;75;0,35;4,5;1;;;;Candles on a table, left
+6;2875;;255;165;75;0,35;4,5;1;;;;Candles on a table, right
+6;2879;;255;165;75;0,35;4,5;1;;;;Candle on a table

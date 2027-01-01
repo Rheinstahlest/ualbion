@@ -34,8 +34,25 @@ public class AssetManager : Component, IAssetManager
 
     protected override void Unsubscribed() => Exchange.Unregister(this);
     public AssetNode GetAssetInfo(AssetId id, string language = null) => _modApplier.GetAssetInfo(id, language);
-    public IMapData LoadMap(MapId id) => (IMapData)_modApplier.LoadAsset(id); // No caching for map data
-    public ItemData LoadItem(ItemId id) => (ItemData)_modApplier.LoadAssetCached(id);
+
+    public IMapData LoadMap(MapId id)
+    {
+        var map = (IMapData)_modApplier.LoadAsset(id); // No caching for map data
+        if (id == (MapId)Base.Map.OldFormerBuilding)
+            OriginalFixes.ApplyFruitTrap(map, ReadVar(V.Game.Bugfixes.FruitTrap));
+        else if (id == (MapId)Base.Map.Kenget3)
+            OriginalFixes.ApplyPortcullis(map, ReadVar(V.Game.Bugfixes.Portcullis));
+        return map;
+    }
+
+    public ItemData LoadItem(ItemId id)
+    {
+        var item = (ItemData)_modApplier.LoadAssetCached(id);
+        if (id == (ItemId)Base.Item.Ladle3 || id == (ItemId)Base.Item.Cup6)
+            OriginalFixes.ApplyItem(item, ReadVar(V.Game.Bugfixes.CupAndLadle));
+        return item;
+    }
+
 
     public AlbionPalette LoadPalette(PaletteId id)
     {
@@ -113,7 +130,17 @@ public class AssetManager : Component, IAssetManager
     public CharacterSheet LoadSheet(SheetId id) => (CharacterSheet)_modApplier.LoadAssetCached(id);
     public Inventory LoadInventory(AssetId id) => (Inventory)_modApplier.LoadAssetCached(id);
     public IList<Block> LoadBlockList(BlockListId id) => (IList<Block>)_modApplier.LoadAssetCached(id);
-    public EventSet LoadEventSet(EventSetId id) => (EventSet)_modApplier.LoadAssetCached(id);
+
+    public EventSet LoadEventSet(EventSetId id)
+    {
+        var set = (EventSet)_modApplier.LoadAssetCached(id);
+        if (id == (EventSetId)Base.EventSet.Vris)
+            OriginalFixes.ApplyVris(set, ReadVar(V.Game.Bugfixes.VrisAnswer));
+        else if (id == (EventSetId)Base.EventSet.Unknown263)
+            OriginalFixes.ApplyEdjirr(set, ReadVar(V.Game.Bugfixes.EdjirrGold));
+        return set;
+    }
+
     public byte[] LoadSong(SongId id) => (byte[])_modApplier.LoadAssetCached(id);
     public IList<IEvent> LoadScript(ScriptId id) => (IList<IEvent>)_modApplier.LoadAsset(id);
 

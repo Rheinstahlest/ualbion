@@ -67,8 +67,15 @@ public class Movement3D : Component
         });
     }
 
+    // Nobody can move while the time stands still (texts, questions, menus...). Otherwise the party could
+    // walk over floor plates without setting them off, because the tiles are only checked while the clock runs.
+    bool IsFrozen => TryResolve<UAlbion.Core.IClock>()?.IsRunning == false;
+
     void OnMove3D(PartyMove3DEvent e)
     {
+        if (IsFrozen)
+            return;
+
         // Gradual look up/down (mouse top/bottom-centre zones); the camera clamps pitch.
         if (MathF.Abs(e.Pitch) > Eps)
             _camera.Pitch += e.Pitch * MousePitchRate;
@@ -115,7 +122,11 @@ public class Movement3D : Component
     // Corner snap-turn (mouse top corners = ±90°, bottom corners = ±180°). +deg = turn RIGHT, which
     // (as above) is a NEGATIVE camera-yaw delta. Accumulated + animated in OnTick along the shorter
     // path so successive corner clicks queue smoothly rather than teleporting the view.
-    void OnSnapTurn(PartyTurn3DEvent e) => _pendingSnapDegrees -= e.YawDegrees;
+    void OnSnapTurn(PartyTurn3DEvent e)
+    {
+        if (!IsFrozen)
+            _pendingSnapDegrees -= e.YawDegrees;
+    }
 
     void OnTick(FastClockEvent e)
     {
@@ -211,17 +222,17 @@ public class Movement3D : Component
     void OnTurn(PartyTurnEvent e)
     {
         // Absolute facing request (save-restore / map-entry establishes PartyDirection). Snap the
-        // camera instantly so loading a dungeon doesn't spin the view. Keeps the N=0/E=90/S=180/
-        // W=270 yaw convention so saved facings and the renderer's world orientation are preserved.
+        // camera instantly so loading a dungeon doesn't spin the view. A positive yaw turns the view to
+        // the LEFT (see OnMove3D), so east is a negative yaw.
         if (e.Direction == Direction.Unchanged)
             return;
 
         _camera.Yaw = e.Direction switch
         {
             Direction.North => 0f,
-            Direction.East => (float)(Math.PI / 2.0),
+            Direction.East => (float)(3.0 * Math.PI / 2.0),
             Direction.South => MathF.PI,
-            Direction.West => (float)(3.0 * Math.PI / 2.0),
+            Direction.West => (float)(Math.PI / 2.0),
             _ => 0f
         };
         _pendingSnapDegrees = 0f;

@@ -20,6 +20,8 @@ void main()
 	{
 		gl_Position = vec4(0, 1e12, 0, 1); // Inactive faces/vertices get relegated to waaaay above the origin
 		oViewDepth = 0;
+		oLocal = vec3(0);
+		oRelative = vec3(0);
 	}
 	else
 	{
@@ -40,7 +42,7 @@ void main()
 		mat3 mScale = mat3(uScale.x, 0, 0, 0, uScale.y, 0, 0, 0, uScale.z);
 		mat3 mWorld = instanceRotX * instanceRotY * mScale;
 
-		uint index = gl_InstanceIndex; //! uint index = gl_InstanceID;
+		uint index = iIndex; // The tiles are sorted by their distance, see EtmWindow.cs
 		uint j = index / uWidth;
 		uint i = index - j * uWidth;
 		
@@ -48,6 +50,23 @@ void main()
 		vec3 worldSpace = mWorld * iPosition + instPos;
 		vec4 viewSpace = uView * vec4(worldSpace, 1);
 		oViewDepth = length(viewSpace.xyz); // #39: radial distance from camera (sign-agnostic)
+		oLocal = iPosition;
+		oRelative = transpose(mat3(uView)) * viewSpace.xyz;
 		gl_Position = uProjection * viewSpace;
+
+		if (textureType == TF_TEXTURE_TYPE_FLOOR)
+			gl_Position.z = gl_Position.w * 0.999999f; // Behind everything else
+		else if (textureType == TF_TEXTURE_TYPE_WALL)
+		{
+			// The back of see-through walls (e.g. open doors) is visible too. Push it back a little so that it
+			// doesn't fight with the wall of the neighbouring tile, which lies in exactly the same place.
+			uint side = (uint(gl_VertexIndex) - 8U) / 4U; // The order in Cube.cs: back, front, left, right
+			vec3 outward = side == 0U ? vec3(0, 0, -1) : side == 1U ? vec3(0, 0, 1) : side == 2U ? vec3(-1, 0, 0) : vec3(1, 0, 0);
+			if (dot(mWorld * outward, oRelative) > 0.0f)
+				gl_Position.z += 0.00002f * gl_Position.w;
+		}
+
+		if ((uEngineFlags & EF_FLIP_DEPTH_RANGE) != 0)
+			gl_Position.z = gl_Position.w - gl_Position.z;
 	}
 }

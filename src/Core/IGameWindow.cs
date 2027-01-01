@@ -10,7 +10,14 @@ public interface IGameWindow
     int UiWidth { get; }
     int UiHeight { get; }
     Vector2 Size { get; }
-    int GuiScale { get; }
+    float GuiScale { get; }
+
+    /// <summary>Size of the bar with the portraits compared to the rest of the windows, 1 = like in the original</summary>
+    float PartyBarScale { get; }
+    void SetPartyBarScale(float scale);
+    bool IsPartyBar { get; set; } // true while the bar is drawn: UiToNorm and UiToNormRelative make everything smaller then
+    Vector2 UiToPartyBar(Vector2 pos); // From a place on the screen to the place in the bar at its full size
+    Vector2 PartyBarToUi(Vector2 pos);
     Vector2 UiToNorm(Vector2 pos);
     Vector2 NormToUi(Vector2 pos);
     Vector2 NormToPixel(Vector2 pos);

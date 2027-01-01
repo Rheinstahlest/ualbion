@@ -13,6 +13,8 @@ public class CameraMotion3D : Component
     readonly ICamera _camera;
     Vector3 _velocity;
     Vector3 _worldVelocity;
+    static readonly float[] Distances = [0.3f, 0.4f, 0.48f]; // In tiles, from the middle
+    static readonly (int X, int Y)[] Sides = [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1)];
 
     public CameraMotion3D(ICamera camera)
     {
@@ -27,7 +29,9 @@ public class CameraMotion3D : Component
             // Z world coord scales by TileSize.Z (tile width), NOT TileSize.Y (which is wall
             // HEIGHT) — otherwise the jump lands on a fractional tile vs GetPosition()=Pos/TileSize
             // and the continuous-move scale (both use .Z), desyncing collision/tile-cross.
-            _camera.Position = new Vector3(e.X * map.TileSize.X, map.BaseCameraHeight, e.Y * map.TileSize.Z);
+            // Half a tile is added to arrive in the middle of the tile, not on its corner.
+            var pos = FindFreePosition(TryResolve<ICollisionManager>(), e.X, e.Y);
+            _camera.Position = new Vector3(pos.X * map.TileSize.X, map.BaseCameraHeight, pos.Y * map.TileSize.Z);
         });
 
         On<CameraMoveEvent>(e =>
@@ -55,6 +59,9 @@ public class CameraMotion3D : Component
 
         On<CameraRotateEvent>(e =>
         {
+            if (TryResolve<UAlbion.Core.IClock>()?.IsRunning == false) // See Movement3D
+                return;
+
             _camera.Yaw += e.Yaw;
             _camera.Pitch += e.Pitch;
         });
@@ -79,5 +86,34 @@ public class CameraMotion3D : Component
         float dt = MathF.Min(e.DeltaSeconds, MaxMoveStepSeconds);
         var lookRotation = Quaternion.CreateFromYawPitchRoll(_camera.Yaw, 0f, 0f);
         _camera.Position += (Vector3.Transform(_velocity, lookRotation) + _worldVelocity) * dt;
+    }
+
+    // A saved game only contains the number of the tile. When the party stood beside a pillar while saving then the middle
+    // of the tile is inside of the pillar, and nobody could walk away from there. So take the nearest free place of the tile.
+    static Vector2 FindFreePosition(ICollisionManager detector, float tileX, float tileY)
+    {
+        const int partyClass = 0;
+        var middle = new Vector2(tileX + 0.5f, tileY + 0.5f);
+        if (detector == null || !detector.HitsObjectAt(middle.X, middle.Y, partyClass))
+            return middle;
+
+        // First the sides where the party can walk on
+        for (int pass = 0; pass < 2; pass++)
+        {
+            foreach (float distance in Distances)
+            {
+                foreach (var (x, y) in Sides)
+                {
+                    var pos = middle + new Vector2(x, y) * distance;
+                    if (detector.HitsObjectAt(pos.X, pos.Y, partyClass))
+                        continue;
+
+                    if (pass > 0 || !detector.IsTileBlocked((int)tileX + x, (int)tileY + y, partyClass))
+                        return pos;
+                }
+            }
+        }
+
+        return middle;
     }
 }

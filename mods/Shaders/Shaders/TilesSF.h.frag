@@ -57,6 +57,8 @@
 #define TLF_DRAW_MISC 0x20U
 #define TLF_DRAW_ZONES 0x40U
 #define TLF_DRAW_DEBUG 0x80U
+#define TLF_SHINING_WATER 0x100U
+#define TLF_INDOOR_WATER 0x200U
 
 struct GpuTileData
 {

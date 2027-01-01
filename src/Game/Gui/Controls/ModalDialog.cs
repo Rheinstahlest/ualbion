@@ -11,6 +11,9 @@ public class ModalDialog : Dialog
     protected ModalDialog(DialogPositioning position, int depth = 0) : base(position, depth)
         => _blocker = AttachChild(new UiBlocker());
 
+    /// <summary>False if the portraits in the status bar can still be clicked, e.g. to let another member of the party speak</summary>
+    protected virtual bool BlocksStatusBar => true;
+
     public override Vector2 GetSize()
     {
         Vector2 size = Vector2.Zero;
@@ -56,7 +59,10 @@ public class ModalDialog : Dialog
             context.AddHit(order + 1, this);
         }
 
-        _blocker.Selection(extents, order, context);
+        var barPosition = Resolve<IGameWindow>().UiToPartyBar(context.UiPosition);
+        if (BlocksStatusBar || !UiConstants.StatusBarExtents.Contains((int)barPosition.X, (int)barPosition.Y))
+            _blocker.Selection(extents, order, context);
+
         return maxOrder;
     }
 }

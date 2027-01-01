@@ -104,7 +104,10 @@ public class Normal3DMouseMode : Component
     readonly UiRightClickEvent _uiRightClickEvent = new();
     readonly UiRightReleaseEvent _rightReleaseEvent = new();
     readonly UiScrollEvent _uiScrollEvent = new(0);
+    readonly UiMouseMoveEvent _uiMoveEvent = new(0, 0);
     readonly List<Selection> _hits = [];
+    Vector2 _lastPosition;
+    SpriteId _directionCursor;
 
     public Normal3DMouseMode()
     {
@@ -132,13 +135,43 @@ public class Normal3DMouseMode : Component
         Raise(new SetCursorEvent(CoreGfx.CursorSelected));
     }
 
+    // While a window (e.g. a question) is open the mouse has to behave like everywhere else. Buttons and sliders
+    // only react when they are told about the movements of the mouse.
+    bool IsWindowOpen()
+    {
+        foreach (var hit in _hits)
+            if (hit.Target is ISelectionBlocker)
+                return true;
+        return false;
+    }
+
+    bool IsClickable()
+    {
+        foreach (var hit in _hits)
+            if (hit.Target is UAlbion.Game.Entities.Map3D.SelectionHandler3D { IsActionAvailable: true })
+                return true;
+        return false;
+    }
+
     void OnInput(MouseInputEvent e)
     {
         var window = Resolve<IGameWindow>();
         var normPosition = window.PixelToNorm(e.MousePosition);
         Vector2 uiPosition = window.NormToUi(normPosition);
+
+        if (_lastPosition != e.MousePosition)
+        {
+            _lastPosition = e.MousePosition;
+            _uiMoveEvent.X = (int)uiPosition.X;
+            _uiMoveEvent.Y = (int)uiPosition.Y;
+            Raise(_uiMoveEvent);
+        }
+
         uiPosition.X = Math.Clamp(uiPosition.X, 0, UiConstants.UiExtents.Width - 1);
         uiPosition.Y = Math.Clamp(uiPosition.Y, 0, UiConstants.UiExtents.Height - 1);
+        // If the bar with the portraits is smaller then the space above it still belongs to the dungeon
+        if (window.PartyBarScale < 1 && uiPosition.Y >= UiConstants.StatusBarExtents.Y - 1 && window.UiToPartyBar(uiPosition).Y < UiConstants.StatusBarExtents.Y)
+            uiPosition.Y = UiConstants.StatusBarExtents.Y - 1.5f;
 
         bool justPressed = e.CheckMouse(MouseButton.Left, true);
         var zoneIndex = GetZoneIndexForUiPosition(uiPosition);
@@ -155,21 +188,35 @@ public class Normal3DMouseMode : Component
             dy = 1.0f - dy;
 
         var intensity = new Vector2(dx, dy);
-        var cursor = GetCursorForZone(zone);
+        _hits.Clear();
+        Resolve<ISelectionManager>()?.CastRayFromScreenSpace(_hits, e.MousePosition, false, true);
+        bool isWindowOpen = IsWindowOpen();
+        var cursor = isWindowOpen ? CoreGfx.Cursor : GetCursorForZone(zone);
 
-        if (Resolve<ICursorManager>().CursorId != cursor)
+        // Optional: golden cursor over things with an action. While walking the direction is more important.
+        if (!isWindowOpen && zone != Zone.StatusBar && !e.IsMouseDown(MouseButton.Left) && ReadVar(V.Game.Ui.ShowClickable))
+        {
+            if (IsClickable())
+                cursor = CoreGfx.CursorSelected;
+            else if (zone == Zone.None)
+                cursor = CoreGfx.Cursor;
+        }
+
+        // Windows choose their own cursor (e.g. the hourglass of a text), only the direction has to disappear
+        var currentCursor = Resolve<ICursorManager>().CursorId;
+        if (currentCursor != cursor && (!isWindowOpen || currentCursor == _directionCursor))
             Raise(new SetCursorEvent(cursor));
+
+        _directionCursor = isWindowOpen ? SpriteId.None : cursor;
 
         // var windowState = Resolve<IWindowManager>();
         // var delta = e.MousePosition - new Vector2((int)(windowState.PixelWidth / 2), (int)(windowState.PixelHeight / 2));
-        _hits.Clear();
-        Resolve<ISelectionManager>()?.CastRayFromScreenSpace(_hits, e.MousePosition, false, true);
 
         _moveEvent.Velocity = Vector2.Zero;
         _moveEvent.Yaw = 0;
         _moveEvent.Pitch = 0;
 
-        if (e.IsMouseDown(MouseButton.Left))
+        if (e.IsMouseDown(MouseButton.Left) && !isWindowOpen)
             HandleZone(zone, intensity, justPressed);
 
         // Clicks are targeted, releases are broadcast. e.g. if you click and drag a slider and move outside
@@ -193,6 +240,9 @@ public class Normal3DMouseMode : Component
 
         if (e.CheckMouse(MouseButton.Left, false))
             Raise(_uiLeftReleaseEvent);
+
+        if (e.CheckMouse(MouseButton.Right, false))
+            Raise(_rightReleaseEvent);
     }
 
     static Rectangle GetRectForZoneIndex(int zoneIndex)

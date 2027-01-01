@@ -1,0 +1,276 @@
+; Toms Tagebuch. Zum Übersetzen diese Datei kopieren, nach der Sprache benennen und die Texte ändern.
+; [Schritt|Bedingung] Titel in der Zeichnung. Danach der Text, und hinter > was Tom dazu denkt (gelb).
+; Die Schritte stehen in mods/Common/story.csv. Gibt es mehrere Texte zu einem Schritt, gilt der erste, dessen Bedingung stimmt.
+; Zeilen mit ; sind Bemerkungen. Tom schreibt nur, was er in dem Moment weiß.
+
+[Name]
+Toms Tagebuch
+[Back]
+Zurück
+[Next]
+Weiter
+[Close]
+Schließen
+[Empty]
+Noch steht hier nichts. Ich sollte mit diesem Traum anfangen.
+[New]
+Tom hat etwas in sein Tagebuch geschrieben (Taste J).
+
+[#1] An Bord
+[#2] Das Haus der Jäger
+[#3] Jirinaar
+[#4] Ein Mord
+[#5] Gratogel
+[#6] Maini
+[#7] Die Erleuchteten
+[#8] Umajo
+[#9] Wieder daheim
+[#10] Khamulon
+[#11] Das Geheimnis des Metalls
+[#12] Der Samen
+
+[T1] Der Traum
+Schon wieder dieser Traum, bestimmt zum zehnten Mal, und in Farbe. Christine sagt, ich habe eine Explosion verschlafen: Snoopy hat sich im COM-Raum in die Luft gejagt.
+> Dann fliegt also Hofstedt mit mir. Ich suche mal Joe, der weiß immer mehr als die Lautsprecher.
+[T2] Rainer Hofstedt
+Habe meinen neuen Passagier getroffen, Rainer Hofstedt, Physiker und Inspektor der Regierung. Er redet wie ein Lehrbuch, freut sich auf den Flug aber wie ein kleiner Junge.
+> Er nennt sich selbst den letzten Schnüffler an Bord. Hoffentlich ist das nur ein Witz.
+[T4] Eine Pistole
+Ich habe mir den COM-Raum angesehen, oder was davon übrig ist. Unter der Konsole lag eine Pistole. So etwas darf hier nur der Sicherheitsdienst haben.
+> Was wollte Snoopy mit einer Waffe? Die Wachen durchsuchen mich beim Rausgehen, ich brauche vorher ein gutes Versteck.
+[T5] Der Aufruf
+Sie rufen mich über die Lautsprecher. Das Shuttle ist startklar.
+> Letzte Gelegenheit zum Packen. Was in der Kabine bleibt, bleibt da.
+[T6] Der Absturz
+Start, ein paar Stunden Flug, dann fiel alles auf einmal aus. Der Wüstenplanet aus unseren Daten ist ein Dschungel, und ich bin in einem Haus aufgewacht, das aus dem Boden gewachsen ist. Hofstedt sagt, ich war lange weg.
+> Wie können Instrumente so danebenliegen? Die Toronto muss irgendwo landen. Da müssen wir hin.
+
+[H1] Die Iskai
+Unsere Gastgeber heißen Iskai. Groß, schlank, überall Fell, Gesichter wie große Katzen und sehr höflich. Hofstedt hat mir ihre Sprache beigebracht und ist im siebten Himmel.
+> Das Oberhaupt der Sippe heißt Wrinn. Ich sollte mich bedanken und fragen, wo auf dieser Welt wir eigentlich sind.
+[H2] Giria
+Mit Giria gesprochen, der Heilerin. Sie hat mir eine Flasche von ihrer Medizin geschenkt und findet, dass ich gut heile für einen ohne Fell.
+> Mehr als eine Flasche können sie nicht entbehren. Die hebe ich mir für einen schlechten Tag auf.
+[H3|589] Das Metall
+Wrinn hat um das Metall von unserem Shuttle gebeten. Es ist ihnen mehr wert als Gold, also habe ich ja gesagt. Jetzt haben wir einen Schlüssel fürs Haus und gehören fast zur Familie.
+> Als Nächstes in die Stadt, nach Jirinaar. Das Oberhaupt dort, Janiis, will uns sehen.
+[H3] Das Metall
+Wrinn hat um das Metall von unserem Shuttle gebeten, und ich habe nein gesagt. Das war's dann. Man hat uns hinausbegleitet, und Hofstedt hat mir einen Vortrag über Diplomatie gehalten.
+> Gut gemacht, Driscoll. Zu dieser Janiis in der Stadt sind wir jetzt lieber nett.
+[H6] Der Keller
+Mit dem Schlüssel haben wir uns den Keller angesehen. Ein Teil war eingestürzt, mit einer Spitzhacke kamen wir durch.
+> Mein erstes Verlies. Ich hoffe sehr, es bleibt das letzte.
+
+[J1] Ein Führer
+Ein Stiriik, das ist hier die Polizei, hat uns den Weg durch Jirinaar gezeigt. Bevor wir die Stadt verlassen, sollen wir zur Sebainah Janiis.
+> Das große Gebäude mit dem Rat. Nicht zu verfehlen, sagen alle.
+[J3] Janiis
+Janiis, das Oberhaupt der Stadt, war netter als jeder Chef, den ich je hatte. Sie hat uns zu einem Fest eingeladen, und danach soll uns ein Schiff zu einer Insel bringen.
+> Knapp zwei Tage bis dahin. Zeit für die Läden und vielleicht für die Jagd vor dem Tor.
+[J5] Das Fest
+Das Fest des Rates. Man hat uns Akiir vorgestellt, den Kopf der Former. Das sind die Leute, die die Häuser wachsen lassen.
+> Reden sind auf jedem Planeten gleich.
+[J6] Der Mord
+Akiir ist tot, ermordet mitten in der Zeremonie. Und der Mörder war ein Mensch! Weil wir auch Menschen sind, müssen wir ihn nach ihrem Gesetz finden. Drirr von den Stiriik hilft uns.
+> Menschen, hier? Davon hat uns keiner etwas gesagt. Janiis meint, wir sollen den alten Frill fragen, der kennt sich mit den Menschenstämmen aus.
+
+[M0] Ein Zeuge
+Vris hat den Mörder weglaufen sehen. Er hat uns alles erzählt, was er noch wusste.
+> Wenigstens einer in diesem Rat hält die Augen offen.
+[M1] Die Magiergilde
+Der Mörder hatte sich bei den Dji-Kas versteckt, den Magiern. Kriis hat ihn hereingelassen und schwört, dass sein Chef Fasiir es befohlen hat. Drirr hat beide verhaften lassen. Der Mörder selbst ist wieder entwischt.
+> Einen Grund, Akiir zu hassen, hatte Fasiir ja. Aber das passt mir alles ein bisschen zu gut.
+[M2] Ein Hinweis
+Ein Viehzüchter hat gesehen, wie der Mörder in das alte Gebäude der Former gegangen ist, im Nordosten vor der Stadt.
+> Ruinen, natürlich. Nie mal ein netter heller Laden. Vorher Fackeln, Essen und ein Seil besorgen.
+[M3] In die Ruinen
+Das alte Gebäude lebt und will uns fressen. Mäuler im Boden, Pflanzen mit Zähnen und etwas, das unsere Fackeln zu gern mag.
+> Solange sie kauen, lassen sie einen in Ruhe. Fleisch für die einen, Obst für die anderen.
+[M4|564] Argim
+In der Tiefe war ein riesiges Wesen namens Argim, ein Gebäude mit Verstand. Es brannte wie Feuer, als wir es berührten, und dann kam es zum Kampf. Jetzt ist es tot.
+> Drirr hat lange nichts gesagt. Ich glaube, das lässt sich nicht wiedergutmachen.
+[M4] Argim
+In der Tiefe lebt Argim, ein Gebäude mit eigenem Verstand. Die Iskai können durch Berührung mit ihm reden, bei mir brennt nur der Rücken. Es hat uns Platz gemacht.
+> So lange allein da unten, und ihm fehlt nur Musik. Gibt es in der Stadt nicht solche Kristalle?
+[M6] Der Dolch
+Wir haben den Mörder. Er stirbt lieber, als zu reden. Aber er hatte einen alten Iskai-Dolch bei sich, eher Schmuck als Waffe.
+> Das ist sein Lohn. Wem der Dolch gehört hat, der hat den Mord bestellt. Frill könnte ihn kennen.
+[M8] Bradir
+Wir haben Bradir, Akiirs Stellvertreter, den Dolch gezeigt. Da hat er den Kopf verloren und uns angegriffen. Wir haben ihn zum Heiler getragen.
+> Ausgerechnet Akiirs bester Freund. Das will Janiis bestimmt von ihm selbst hören.
+[M9] Die Wahrheit
+Akiir hat seinen eigenen Mord bestellt! Er war todkrank und wollte die Schuld den Magiern zuschieben, weil seine Tochter Sira zu ihnen gegangen war. Bradir hat nur sein Versprechen gehalten. Wir sind frei, und Drirr und Sira kommen mit.
+> Was für ein Dickkopf. Janiis hat ein Schiff für uns. Auf zur Insel mit den Menschen.
+[M10] Musik für Argim
+Wir haben Argim einen Kristall mit Musik gebracht. Ich habe noch nie ein so glückliches Gebäude gesehen.
+> Wenn ich das Joe erzähle, nimmt er mir den Flugschein weg.
+[M11] Bradirs Dank
+Bradir hat sich entschuldigt. Er hat uns Gold gegeben und den Dolch noch dazu.
+> Ich weiß nicht, ob ich das Ding herumtragen will.
+[M12] Die Überfahrt
+Abschied von Janiis, und dann an Bord. Ziel ist Gratogel, die Insel der Menschen.
+> Menschen, die nie von der Erde gehört haben. Mal sehen, wer mehr staunt.
+
+[G1] König Tharnos
+Runde Hütten, Druiden, Vieh: Hofstedt schwört, das sind Kelten. König Tharnos hat über mein Metallschiff gelacht. Weitersegeln dürfen wir nur, wenn wir ihm ein Amulett vom Druiden Bero bringen.
+> Die Druiden wohnen in Arjano. Die Hütte soll klein sein, aber sehr weit nach unten gehen.
+[G2] Arjano
+Bero ist verschwunden. Er ist in den Drinno gestiegen, den verbotenen Teil unter der Schule. Nemos hat uns gebeten, ihn zu suchen. Mellthas kommt mit, Beros Ziehsohn. Er kann nicht sprechen und schreibt alles auf.
+> Hier haben alle Angst vor dem Ort, also schicken sie die Fremden. Seil und Spitzhacke!
+[G3] Der Drinno
+Der Drinno ist eine einzige Falle. Klingen aus dem Boden, Feuer, Platten, auf die man in der richtigen Reihenfolge treten muss. Drirr fasst alles an.
+> Wasser gegen das Feuer, Augen auf den Boden, und Drirr an die Hand nehmen.
+[G4] Bero
+Bero lebt! Er hatte sich in einem Raum verschanzt und auf ein Wunder gewartet. Zum Dank hat er uns das Amulett der Stärke gegeben, und Mellthas bleibt bei uns.
+> Jetzt zu Tharnos. Er bekommt sein Amulett, wir unser Schiff.
+[G5] Das Amulett
+Tharnos hat sein Amulett, und wir haben seine Erlaubnis zur Abreise.
+> Garris der Fischer kann uns mitnehmen. Umsonst macht er das nicht.
+[G6] Nach Maini
+Wir haben Garris zweihundert Goldstücke bezahlt und sind nach Maini gesegelt, zum großen Kontinent. Unser Hafen heißt Beloveno.
+> Hier muss doch jemand ein Raumschiff gesehen haben. Es ist größer als ihre Stadt.
+
+[K2] Herras
+Besuch bei Herras, an der Spitze vom Rat der Gerechten. Von einem Schiff weiß auch hier keiner etwas, aber aus dem Heiligtum der Iskai sollen schreckliche Wesen kommen.
+> Menschen und Iskai trauen sich hier nicht über den Weg. Ich frage mal die wichtigen Leute in den anderen Orten.
+[K1] Khunag
+Khunag ist jetzt bei uns. Er war Magier bei den Kenget Kamulos, dem gleichen Haufen, aus dem der Mörder in Jirinaar kam. Er sagt, das ist vorbei.
+> Sogar den Kindern in Kariahs Haus ist er unheimlich. Aber so einen Magier kann man vielleicht noch brauchen.
+[K1b] Siobhan
+Siobhan reist mit uns. Sie ist Kriegerin, mag Gesellschaft und redet keinen Unsinn.
+> Gut, vorne jemanden zu haben, der weiß, wo man ein Schwert anfasst.
+[K3] Nodd
+Am Wächter Nodd vorbei. Er ist die Bulldogge vor Kontos' Haus und lässt keinen zu seinem großen Anführer.
+> Wozu braucht ein heiliger Mann so einen Wächter?
+[K5a] Kontos
+Mit Kontos gesprochen, dem Anführer der Mahinos. Er ist der beste Magier weit und breit, sagt er. Zeit für uns hatte er nicht, er schrieb gerade an einer Rede.
+> Wer sich selbst so gern reden hört, ist gefährlich. Ich will auch die andere Seite hören.
+[K5b] Darios
+Mit Darios gesprochen. Er gehört auch zu den Mahinos, denkt aber selbst. Er macht sich Sorgen um den Frieden zwischen Menschen und Iskai.
+> Darios wirkt ehrlich. Aber er weiß mehr, als er sagt.
+[K6a] Ein Gerücht
+Arrim sagt, Kontos gibt den Iskai die Schuld an den Wesen beim Heiligtum. Er ist wütend: Sie haben damit genauso viel Ärger wie alle anderen.
+> Wir sollen Edjirr fragen, den Wirt.
+[K6b] Edjirr
+Edjirr im "Großen Fass" verkauft Neuigkeiten. Achtzig Goldstücke, aber das war es wert: Jemand im Rat will Herras ermorden lassen.
+> Wer es ist, weiß er nicht. Herras sollte das erfahren, lieber heute als morgen.
+[K7|432] Eine Warnung
+Wir haben Herras vor dem Anschlag gewarnt. Laut ausgesprochen klang es verrückt, aber jetzt ist Herras auf der Hut.
+> Wenn wir uns irren, sehen wir dumm aus. Wenn nicht, bleibt jemand am Leben.
+[K7] Zu spät
+Herras ist tot, ermordet. Wir haben gewusst, dass etwas passieren wird, und haben niemanden gewarnt.
+> Ich hätte hingehen sollen. Das werde ich nicht mehr los.
+[K8] Wieder Darios
+Noch einmal bei Darios. Während wir noch redeten, geschah der Anschlag auf Herras.
+> Jetzt geht es schnell. Morgen gibt jeder jedem die Schuld, und dann treffen sie sich am Heiligtum.
+[K9] Am Heiligtum
+Menschen und Iskai stehen vor dem Heiligtum und wollen aufeinander los. Kontos will seinen Krieg. Wir haben versprochen, Beweise gegen ihn zu finden.
+> Es gibt ein Dokument. Die eine Hälfte muss Kontos selbst haben, unten in seinem Labyrinth.
+[K4] Ein halbes Dokument
+Durch Kontos' Labyrinth gekommen, mit Wänden, die gar nicht da sind. In einer Truhe lag ein halbes Dokument.
+> Halb reicht nicht. Wer hebt die andere Hälfte auf? Einer, der Neuigkeiten verkauft.
+[K10] Die andere Hälfte
+Edjirr hatte die andere Hälfte die ganze Zeit. Die Teile passen zusammen, und jetzt steht es schwarz auf weiß da: ein Vertrag zwischen Kontos und zwei Männern aus dem Rat.
+> Zum Heiligtum, bevor der erste Stein fliegt.
+[K11] Die Rede
+Wir haben das Dokument vor dem Heiligtum vorgezeigt. Darunter liegen wertvolle Metalle, und die wollte Kontos haben. Die Ungeheuer hat er selbst gemacht! Eine Weile sagte keiner ein Wort.
+> Ich bin Pilot, kein Diplomat. Aber das tat gut.
+[K13] Mit Frill
+Plötzlich stand Frill vor uns, der Gelehrte aus Jirinaar, mit einem Schiff und einer Einladung von Freunden. Mehr wollte er nicht sagen.
+> Er hat uns nie belogen. Also los.
+
+[D1] Die Dji Cantos
+Die Insel gehört den Dji Cantos, den Erleuchteten, Menschen und Iskai zusammen. Sie wissen, wo die Toronto ist: in der Großen Wüste auf Umajo! Wir sollen meinen Leuten von Albion erzählen. Harriet kommt mit, sie hört die Stimme der Welt.
+> Eine lebendige Welt mit eigenem Willen. Vor ein paar Monaten hätte ich gelacht.
+[D3] Die Blumen
+Auf der Insel gibt es Blumen, bei denen man die Göttin spürt, wenn man eine Weile still steht. Das habe ich getan, und etwas in mir ist jetzt anders.
+> Es soll noch mehr davon geben. Stillstehen ist schwerer als Kämpfen.
+[D2] Mach's gut, Rainer
+Rainer bleibt bei den Gelehrten. Er hat mir seine Sachen gegeben und mich umarmt. Wann habe ich aufgehört, ihn Hofstedt zu nennen?
+> Vom Shuttle bin nur noch ich übrig. Ich hole ihn wieder ab.
+[D4] Durch das Licht
+Harriet hat mit ihrem Amulett einen Felsen geöffnet. Wir gingen durch ein Licht und kamen auf einem anderen Kontinent wieder heraus. Einfach so.
+> Und ich habe jahrelang fliegen gelernt. Die Wüste wartet, und sie ist heiß.
+
+[U2] Konny
+Konny sitzt im Gasthaus von Umajo-Kenta und will Abenteuer hören. Sie kennt jemanden, der den Weg durch die Felsen kennt: einen Bergmann namens Ohl.
+> Er ist nur zu bestimmten Zeiten an der Mine. Mal sehen, ob wir ihn überhaupt brauchen.
+[U3] Ohl
+Ohl sammelt Edelsteine und redet nur mit Leuten, die ihm einen geben. Für einen Stein hat er uns den Eingang im Felsen gezeigt.
+> Das hätten wir auch allein gefunden. Egal, er hat sich gefreut.
+[U5] Nelly
+Wir haben Nelly aus dem Gefängnis geholt. Sie schwört, dass sie unschuldig ist.
+> Die Wachen sehen das anders. Ich glaube ihr einfach und schaue nicht zurück.
+[U4] Durch den Felsen
+Ein Tunnel führt durch die Berge, und dahinter liegt die Wüste. Und da steht sie, die Toronto. Sie ist gewachsen.
+> Das ist keine Forschungsstation, das ist ein Bergwerk. Ich sehe mir das lieber nachts an.
+
+[S1] Gefangen
+Das Shuttle hat mich erwischt. Meine eigenen Leute haben mich eingesperrt wie einen Verbrecher, und keiner wollte etwas von Albion hören.
+> Sie wissen es. Sie wissen ganz genau, dass hier jemand lebt.
+[S2] Joe
+Joe hat mich rausgeholt! Der gute alte Joe. Er sagt, Snoopys Tod war kein Unfall, und der Mannschaft hat man nichts erzählt.
+> Ned und Brandt stecken dahinter. Wir müssen zum Reaktor und der KI den Stecker ziehen.
+[S3] Das Servicedeck
+Unten durch das Servicedeck. Türen mit Codes, Maschinen, keine Leute. Joe kennt die meisten Nummern.
+> Still. Viel zu still für ein Schiff mit so vielen Menschen an Bord.
+[S4] Die Konsole
+Joe wollte die KI abschalten. Ned war schneller. Er hat uns ganz offen gesagt, dass die Firma diese Welt opfert, und dann die Wachen geschickt. Wir sind gerannt.
+> Die Waffe, die Explosion, die falschen Daten, alles geplant. Zu denen gehöre ich nicht mehr.
+[S5] Kriegsrat
+Alle wieder zusammen auf der Insel: Rainer, Joe, die Dji Cantos. Sie wollen einen Samen erschaffen, Magie gegen die Maschine. Dafür fehlen zwei Geheimnisse: wie man große Energie zähmt, das wissen die Kenget Kamulos, und wie man Metall mit Magie bearbeitet, das wissen die Umajo.
+> Eine Mördersekte oder die besten Schmiede der Welt. Wir dürfen uns aussuchen, womit wir anfangen.
+
+[C1] Khamulon
+Khamulon, der Berg der Kenget Kamulos. Brann hat uns eingelassen, weil ich ein Geschäft machen will. Wir dürfen als Gäste warten, aber gehen dürfen wir nicht.
+> Khunag meint, sie lehnen ab. Er kennt sie, also halte ich die Augen offen.
+[C2] Die Meister
+Mit den Meistern der Novizen gesprochen. Sie sind stolz auf ihre Arbeit. Sie bilden Mörder aus wie andere Leute Pferde.
+> Noch keine Antwort. Essen, schlafen, warten und Khunag zuhören.
+[C3] Die Zelle
+Khunag ist ein Geheimgang eingefallen, ausgerechnet in der Zelle eines Novizen. Wir haben gewartet, bis der Junge draußen war.
+> Komisch, dass ihm das erst jetzt einfällt.
+[C4] Alarm
+Sie haben uns erwartet, und es wurden immer mehr, bis Kämpfen keinen Sinn mehr hatte. Wir haben aufgegeben und sind in einer Zelle gelandet.
+> Ich bin nicht tot, also ist hier noch jemand neugierig.
+[C5] Die Keller
+Raus aus der Zelle und durch die Keller unter Khamulon. Der ganze Berg ist hohl, von Sklaven ausgehöhlt.
+> Das Hohe Wissen muss weiter drinnen sein. Khunag kennt die Türen.
+[C6] Kamulos
+Khunag wollte nur Rache an Cairnain, und ich war sein Schlüssel dazu. Dann stand ihr Gott selbst in der Halle. Wir haben gewonnen, fragt mich nicht wie. Sie haben uns mit der Schriftrolle gehen lassen, wir sollen nie wiederkommen.
+> Keine Sorge. Die Schriftrolle geht an Nemos.
+
+[W1] Sojekos
+Sojekos regiert Kenta. Ich habe die ganze Geschichte erzählt, und er hat bis zum Schluss zugehört. Das Wissen sollen wir haben, wenn Kossotto es uns gibt, irgendwo in den Testkellern.
+> Natürlich ist schon der Weg dahin ein Test. Merdger und Zebenno haben damit zu tun.
+[W2] Der Schlüssel
+Mit einem Gruß von Merdger wurde Zebenno richtig freundlich. Wir haben angeboten, seine Mechanismen auszuprobieren, und er hat uns den Schlüssel gegeben.
+> Er hat sich etwas zu sehr gefreut. Wie viele sind vor uns zurückgekommen?
+[W4] Das Ritual
+Allein in die Mine geschlichen und aus einer Nische das Ritual der Metallmacher beobachtet. Jetzt kenne ich ihr Wort.
+> Das behalte ich im Kopf und schreibe es nicht auf. Kossotto soll es hören.
+[W3] Die Werkstatt
+Durch die Werkstatt: Hebel, Platten, Türen und ein Schalter, den es nur vormittags gibt.
+> Wer so etwas zum Spaß baut, sollte öfter an die frische Luft.
+[W5] Kossotto
+Kossotto sitzt am Ende seines eigenen Irrgartens. Ich habe ihm das Wort gesagt, und er hat uns das Wissen über das Metall gegeben.
+> Die eine Hälfte für den Samen. Zurück zur Insel, sobald wir beide haben.
+
+[F1] Der Samen
+Der Samen ist fertig. Er ist klein und macht nicht viel her. Nemos hat gelacht, als ich das sagte. Die Idee war von Rainer: nicht gegen die Maschine, sondern in sie hinein.
+> Joe hat seinen Film. Erst der Film für die Mannschaft, dann der Samen für den Reaktor.
+[F2] Joes Film
+Durch den Seiteneingang rein. Joes Film lief auf jedem Bildschirm im Schiff. Jetzt wissen alle, worauf wir hier stehen. Dann kamen die Wachen.
+> Christine muss ihn auch gesehen haben. Jetzt zum Servicedeck.
+[F3] Der letzte Weg
+Roboter, Laser, Platten im Boden. Ned wirft uns alles entgegen, was er hat.
+> Dahinter ist der Reaktor. Nicht ins Licht fassen.
+[F4|38] Priver
+Colonel Priver stand mit seinen Männern im Weg, und es kam zum Kampf. Mit ein paar von ihnen habe ich Karten gespielt.
+> Verdammt.
+[F4] Priver
+Colonel Priver stand mit seinen Männern im Weg. Ich habe mit ihm geredet, und er hat zugehört. Sie haben die Waffen weggelegt.
+> Der beste Schuss, den ich nie abgegeben habe.
+[F5] Der Baum
+Ned ist weg, der Samen ist gewachsen, und die Toronto ist ein Hügel voller Grün. Nach Hause fliegt hier keiner mehr, aber ich glaube, ich bin schon eine Weile zu Hause.
+> Jetzt muss ich es Christine erklären.

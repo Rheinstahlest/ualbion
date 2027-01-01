@@ -61,6 +61,16 @@ public sealed class TileLayerRenderable : Component, IRenderable, IDisposable
         get => (Uniform.Data.LayerFlags & GpuTileLayerFlags.DrawDebug) != 0;
         set => SetFlag(GpuTileLayerFlags.DrawDebug, value);
     }
+    public bool IsWaterShining
+    {
+        get => (Uniform.Data.LayerFlags & GpuTileLayerFlags.ShiningWater) != 0;
+        set => SetFlag(GpuTileLayerFlags.ShiningWater, value);
+    }
+    public bool IsIndoorWaterShining
+    {
+        get => (Uniform.Data.LayerFlags & GpuTileLayerFlags.IndoorWater) != 0;
+        set => SetFlag(GpuTileLayerFlags.IndoorWater, value);
+    }
 
     public TileLayerRenderable(string name, byte width, ReadOnlySpan<uint> map, DrawLayer renderOrder, TilesetResourceHolder tileset)
     {

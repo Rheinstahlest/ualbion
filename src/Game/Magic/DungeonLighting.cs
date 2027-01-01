@@ -17,6 +17,58 @@ namespace UAlbion.Game.Magic;
 /// </summary>
 public static class DungeonLighting
 {
+    /// <summary>
+    /// The darkness in front of the camera. In the original every pixel gets darker with its distance: 64 steps,
+    /// step = (distance * Fade / 1024 - Start) / StepSize, where 63 is completely dark (MAIN.EXE 0x1aa22, 0x19e46,
+    /// 0x1d520 and 0xbfb5f; the renderer uses half world units, shifted by 11 bits, see 0x945b4). Fade depends on the light, Start and StepSize are fixed values of the labyrinth.
+    /// </summary>
+    public readonly record struct Darkness(int Fade, float Start, float StepSize)
+    {
+        public const int Steps = 63;
+        public float Slope => Fade / 1024.0f; // Per world unit (a tile normally has 512)
+        public float EndDistance => (Steps * StepSize + Start) / Math.Max(Slope, 0.001f);
+        public bool IsActive => StepSize > 0;
+
+        /// <summary>0 = fully lit, 63 = black</summary>
+        public int GetStep(float distance) => IsActive ? (int)Math.Clamp((distance * Slope - Start) / StepSize, 0, Steps) : 0;
+    }
+
+    const int FullRange = 0x448;
+
+    /// <summary>The darkness of the 3D map that is currently shown, also used by the objects in it</summary>
+    public static Darkness Current { get; set; }
+
+    /// <summary>In the cities the distant things don't get darker but pale (the fog colour of the labyrinth)</summary>
+    public static bool IsHaze { get; set; }
+
+    /// <summary>Optional: the light of the lamps (0..1) at a position of the current 3D map, null = off</summary>
+    public static Func<System.Numerics.Vector3, float> Lamps { get; set; }
+
+    /// <summary>Optional: the shadow of the clouds (0..1) at a position of the current 3D map, null = off</summary>
+    public static Func<System.Numerics.Vector3, float> Clouds { get; set; }
+
+    /// <summary>Optional: distance fog (start, end, unused, strength), 0 = off</summary>
+    public static System.Numerics.Vector4 Fog { get; set; }
+
+    /// <summary>Optional: the corners of the rooms are darker (0..1)</summary>
+    public static float Corners { get; set; }
+
+    /// <summary>Optional: the party carries a warm light</summary>
+    public static bool IsTorch { get; set; }
+
+    /// <param name="light">Effective light, 0..100</param>
+    /// <param name="fadeSpeed">Labyrinth offset 0xA: how quickly it gets dark with full light</param>
+    /// <param name="start">Labyrinth offset 0x16</param>
+    /// <param name="stepSize">Labyrinth offset 0x18</param>
+    /// <param name="isDungeon">Only there it depends on the light how far one can see (MAIN.EXE 0x1aa6d, 0x1ab9e)</param>
+    public static Darkness GetDarkness(int light, int fadeSpeed, int start, int stepSize, bool isDungeon = true)
+    {
+        int range = Math.Max(0, FullRange - fadeSpeed);
+        int percent = light - light * light / 200; // 0 -> 0, 50 -> 38, 100 -> 50
+        int visible = isDungeon ? range * 3 / 4 / 50 * percent + range / 4 : range;
+        return new Darkness(FullRange - Math.Clamp(visible, 0, FullRange - 1), start, Math.Max(1, stepSize));
+    }
+
     public static int PartyLightItemTotal(IParty party, IAssetManager assets)
     {
         if (party == null || assets == null)

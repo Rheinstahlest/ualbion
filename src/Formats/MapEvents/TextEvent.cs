@@ -27,7 +27,7 @@ public class TextEvent : MapEvent // Relies on event chain context to resolve Te
         Speaker = sheetId;
     }
 
-    [EventPart("id")] public ushort SubId { get; private set; }
+    [EventPart("id")] public ushort SubId { get; set; }
     [EventPart("location", true, TextLocation.NoPortrait)] public TextLocation Location { get; private set; }
     [EventPart("speaker", true, "None")] public SheetId Speaker { get; private set; }
     public override MapEventType EventType => MapEventType.Text;

@@ -48,6 +48,8 @@ public class CoreVars
         public IntVar WindowPosY { get; } = new(Library, "Core.UI.Window.Y", 32);
         public IntVar WindowWidth { get; } = new(Library, "Core.UI.Window.W", 720);
         public IntVar WindowHeight { get; } = new(Library, "Core.UI.Window.H", 480);
+        // The original always fills the screen. Off = only whole multiples of 360x240, which leaves big borders in small windows.
+        public BoolVar FillWindow { get; } = new(Library, "Core.UI.FillWindow", true);
         public StringVar ImGuiLayout { get; } = new(Library, "Core.UI.ImGuiLayout", "");
     }
 }

@@ -19,6 +19,27 @@
     "PaletteLineColor": "Grey6", // TODO: Verify
     "PaletteMapping": [ 0, 196, 197, 198, 199, 200 ],
     "SaturationOffset": -100
+  },
+  // Only used by the mods, for shining letters
+  "ink.Orange": {
+    "PaletteLineColor": "Orange5",
+    "PaletteMapping": [ 0, 219, 208, 208, 209, 209 ]
+  },
+  "ink.Red": {
+    "PaletteLineColor": "Orange4",
+    "PaletteMapping": [ 0, 208, 209, 209, 210, 210 ]
+  },
+  "ink.Violet": {
+    "PaletteLineColor": "Lavender",
+    "PaletteMapping": [ 0, 195, 202, 202, 203, 203 ]
+  },
+  "ink.Blue": {
+    "PaletteLineColor": "Blue4",
+    "PaletteMapping": [ 0, 224, 228, 228, 229, 229 ]
+  },
+  "ink.Green": {
+    "PaletteLineColor": "Green6",
+    "PaletteMapping": [ 0, 219, 213, 213, 214, 214 ]
   }
 }
 // vim: tabstop=2 shiftwidth=2 expandtab

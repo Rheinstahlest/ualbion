@@ -66,7 +66,7 @@ public class PartyMember : GameComponent, IPlayer
     public int CombatPosition => Resolve<IGameState>().GetCombatPositionForPlayer(Id) ?? -1;
     public IEffectiveCharacterSheet Effective { get; private set; }
     public IEffectiveCharacterSheet Apparent { get; }
-    public Vector3 GetPosition() => _positionFunc();
+    public Vector3 GetPosition() => _positionFunc?.Invoke() ?? Vector3.Zero; // Not set yet while a game is being started or loaded
     public void SetPositionFunc(Func<Vector3> func) => _positionFunc = func; // TODO: Refactor
     public Vector2 StatusBarUiPosition { get; private set; }
     public override string ToString() => $"PartyMember {Id}";

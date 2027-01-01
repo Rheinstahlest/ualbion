@@ -10,6 +10,34 @@ namespace UAlbion.Game.Combat;
 public record CombatTurnHighlightEvent(int TileIndex) : EventRecord, IVerboseEvent;
 
 /// <summary>
+/// Round-playback presentation: the combatant on TileIndex strikes at TargetTile (once per attack of the turn).
+/// Missile is the kind of projectile (0..9, from the ammunition or the weapon) or -1 for close combat.
+/// The battle view completes the event when the animation is over, as the original waits for it.
+/// </summary>
+public record CombatStrikeEvent(int TileIndex, int TargetTile, int Missile) : EventRecord, IVerboseEvent;
+
+/// <summary>
+/// Round-playback presentation: a strike hits the combatant on TileIndex, who recoils under the splash. Completes when
+/// the splash is over. The CombatHitEvent with the consequences follows.
+/// </summary>
+public record CombatImpactEvent(int TileIndex, int Amount) : EventRecord, IVerboseEvent;
+
+/// <summary>
+/// Round-playback presentation: the monster on TileIndex dies of a strike. Completes when it lies on the ground.
+/// </summary>
+public record CombatDeathEvent(int TileIndex) : EventRecord, IVerboseEvent;
+
+/// <summary>
+/// Round-playback presentation: completes when nothing moves in the battle view any more.
+/// </summary>
+public record CombatSettleEvent : EventRecord, IVerboseEvent;
+
+/// <summary>
+/// Round-playback presentation: a party member lost or got life points, which is shown over the portrait in the status bar.
+/// </summary>
+public record CombatPortraitEvent(UAlbion.Formats.Ids.SheetId Member, int Amount, bool Heal) : EventRecord, IVerboseEvent;
+
+/// <summary>
 /// Planning-phase presentation: marks TileIndex as the target a queued action will hit, so
 /// the player can see who they've ordered an attack/spell against before the round runs.
 /// TileIndex -1 clears all target marks. Distinct from the active-turn highlight.

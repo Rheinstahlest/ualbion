@@ -1,5 +1,6 @@
 ﻿using UAlbion.Api;
 using UAlbion.Api.Eventing;
+using UAlbion.Config;
 using UAlbion.Formats.Assets.Sheets;
 using UAlbion.Formats.Ids;
 using UAlbion.Formats.MapEvents;
@@ -22,7 +23,14 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
         OnAsync<TextEvent>(OnBaseTextEvent);
         OnAsync<NpcTextEvent>(OnNpcTextEvent);
         OnAsync<PartyMemberTextEvent>(OnPartyMemberTextEvent);
+        OnAsync<ActiveMemberTextEvent>(OnActiveMemberTextEvent);
         On<DumpEventSetEvent>(OnDumpEventSet);
+        On<AbortEventChainsEvent>(_ => // New game / load: a conversation that is still open belongs to the old game
+        {
+            var conversation = Conversation;
+            Conversation = null;
+            conversation?.Remove();
+        });
     }
 
     [Event("dump_eventset", "Diagnostic: log every action chain in an NPC's event set")]
@@ -68,15 +76,62 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
         return OnBaseTextEvent(textEvent);
     }
 
+    // In the original a member only speaks when they are in the party and conscious (MAIN.EXE 0x6b312)
     AlbionTask OnPartyMemberTextEvent(PartyMemberTextEvent e)
     {
+        if (!CanSpeak(e.MemberId))
+            return AlbionTask.CompletedTask;
+
         var textEvent = new TextEvent(e.TextId, TextLocation.PortraitLeft, e.MemberId.ToSheet());
         return OnBaseTextEvent(textEvent);
     }
 
+    // active_member_text: spoken by whoever currently leads the party (MAIN.EXE 0x6b50a)
+    AlbionTask OnActiveMemberTextEvent(ActiveMemberTextEvent e)
+    {
+        var leader = Resolve<IParty>().Leader;
+        if (leader == null || !CanSpeak(leader.Id))
+            return AlbionTask.CompletedTask;
+
+        return OnBaseTextEvent(new TextEvent((ushort)e.TextId, TextLocation.PortraitLeft, leader.Id.ToSheet()));
+    }
+
+    bool CanSpeak(PartyMemberId id)
+    {
+        const PlayerConditions mask = PlayerConditions.Unconscious | PlayerConditions.Paralysed | PlayerConditions.Fleeing | PlayerConditions.Asleep;
+        foreach (var member in Resolve<IParty>().StatusBarOrder)
+            if (member.Id == id)
+                return ((member.Effective?.Combat?.Conditions ?? 0) & mask) == 0;
+        return false;
+    }
+
     async AlbionTask OnBaseTextEvent(TextEvent mapTextEvent)
     {
-        AlbionTask? conversationResult = Conversation?.OnText(mapTextEvent); // Check for custom handling in the current conversation context, if any
+        // Text type 10 is spoken by the leader, type 2 by a party member - only if they are there and awake (MAIN.EXE 0x3a4d7)
+        if (mapTextEvent.Location == TextLocation.PortraitLeft3)
+        {
+            var leader = Resolve<IParty>().Leader;
+            if (leader == null || !CanSpeak(leader.Id))
+                return;
+
+            mapTextEvent = new TextEvent(mapTextEvent.SubId, TextLocation.PortraitLeft, leader.Id.ToSheet());
+        }
+        else if (mapTextEvent.Location == TextLocation.PortraitLeft
+            && mapTextEvent.Speaker.Type == AssetType.PartySheet
+            && !CanSpeak(new PartyMemberId(AssetType.PartyMember, mapTextEvent.Speaker.Id)))
+        {
+            return;
+        }
+
+        // Party members (and short notes) can also speak up during a conversation. The conversation window doesn't
+        // know these texts, so without the check they would be skipped.
+        bool isAside = mapTextEvent.Location is
+            TextLocation.PortraitLeft or
+            TextLocation.PortraitLeft2 or
+            TextLocation.PortraitLeft3 or
+            TextLocation.QuickInfo;
+
+        AlbionTask? conversationResult = isAside ? null : Conversation?.OnText(mapTextEvent); // Check for custom handling in the current conversation context, if any
         if (conversationResult.HasValue)
         {
             await conversationResult.Value;
@@ -89,6 +144,7 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
         switch (mapTextEvent.Location)
         {
             case TextLocation.NoPortrait:
+            case TextLocation.NoPortrait2:
                 {
                     await AttachChild(new TextDialog(tf.Format(mapTextEvent.ToId(ContextTextSource)))).Task;
                     return;
@@ -132,6 +188,10 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
         return leader.PortraitId;
     }
 
+    // The person as of now: events of the story can give people another event set, language etc.
+    CharacterSheet CurrentSheet(SheetId id)
+        => TryResolve<IGameState>()?.GetSheet(id) as CharacterSheet ?? Assets.LoadSheet(id);
+
     AlbionTask StartDialogueCommon(PartyMemberId left, CharacterSheet right)
     {
         if (Conversation != null) // Don't allow nested conversations (e.g. a ChaseParty NPC initiating contact-talk while another dialogue is open) - they stack input modes and wedge the UI.
@@ -163,7 +223,7 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
             var (x, left, right) = tuple;
             x.Conversation = x.AttachChild(new Conversation(left, right));
             await x.Conversation.Run();
-            x.Conversation.Remove();
+            x.Conversation?.Remove();
             x.Conversation = null;
         });
     }
@@ -171,7 +231,7 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
     async AlbionTask StartDialogue(StartDialogueEvent e)
     {
         var party = Resolve<IParty>();
-        var npc = Assets.LoadSheet(e.NpcId);
+        var npc = CurrentSheet(e.NpcId);
         if (npc == null)
         {
             ApiUtil.Assert($"Could not load NPC {e.NpcId}");
@@ -189,7 +249,7 @@ public class ConversationManager : GameServiceComponent<IConversationManager>, I
         if (sceneId is not (UAlbion.Game.Scenes.SceneId.World2D or UAlbion.Game.Scenes.SceneId.World3D))
             return;
 
-        var sheet = Assets.LoadSheet(e.MemberId.ToSheet());
+        var sheet = CurrentSheet(e.MemberId.ToSheet());
         if (sheet == null)
         {
             Error($"Could not load party member info for \"{e.MemberId}\"");

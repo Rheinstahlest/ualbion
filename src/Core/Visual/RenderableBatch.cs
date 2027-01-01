@@ -227,6 +227,7 @@ public abstract class RenderableBatch<TKey, TInstance> : Component, IRenderable,
     void AddToDeadList(BatchLease<TKey, TInstance> lease)
     {
         lease.PrevDead = _deadTail;
+        lease.NextDead = null; // FIX 1: Sicherstellen, dass das neue Ende keine Geister-Zeiger nach vorne hat
 
         if (_deadTail != null)
             _deadTail.NextDead = lease;
@@ -247,8 +248,13 @@ public abstract class RenderableBatch<TKey, TInstance> : Component, IRenderable,
         if (_deadHead == lease) _deadHead = lease.NextDead;
         if (_deadTail == lease) _deadTail = lease.PrevDead;
         ApiUtil.Assert((_deadHead == null) == (_deadTail == null), "Dead list head and tail had differing nullity");
+
         if (lease.PrevDead != null) lease.PrevDead.NextDead = lease.NextDead;
         if (lease.NextDead != null) lease.NextDead.PrevDead = lease.PrevDead;
+
+        // FIX 2: Dangling Pointers aufräumen, damit dieser Block bei Wiederverwendung keinen Müll mitschleppt!
+        lease.PrevDead = null;
+        lease.NextDead = null;
     }
 
     public void ShrinkIfNeeded()

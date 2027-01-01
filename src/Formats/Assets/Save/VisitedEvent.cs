@@ -7,7 +7,7 @@ using UAlbion.Formats.MapEvents;
 
 namespace UAlbion.Formats.Assets.Save;
 
-public class VisitedEvent
+public sealed class VisitedEvent : IEquatable<VisitedEvent>
 {
     public const int SizeOnDisk = 6;
     public byte Unk0 { get; private set; }
@@ -47,9 +47,13 @@ public class VisitedEvent
     public override string ToString() => $"{Unk0} {EventSetId} {Type} {Argument}";
 
     // ReSharper disable NonReadonlyMemberInGetHashCode
+    // Two entries are the same when the event set, the type and the argument are the same (MAIN.EXE 0x489e5). The first byte is
+    // the kind of the set there, UAlbion always writes 0, so it is left out for saved games of the original.
+    public bool Equals(VisitedEvent other) =>
+        other != null && EventSetId == other.EventSetId && Type == other.Type && Argument == other.Argument;
+    public override bool Equals(object obj) => Equals(obj as VisitedEvent);
     public override int GetHashCode() =>
         (int)HashUtil.Fnv1A()
-            .Combine(Unk0)
             .Combine(EventSetId.ToUInt32())
             .Combine((int)Type)
             .Combine(Argument.ToUInt32())

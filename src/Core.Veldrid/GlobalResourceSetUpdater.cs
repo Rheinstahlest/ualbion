@@ -34,6 +34,8 @@ public class GlobalResourceSetUpdater : Component
         }
 
         var engineFlags = ReadVar(V.Core.User.EngineFlags);
+        if (TryResolve<IPostEffectSource>() is { } effects)
+            engineFlags |= (EngineFlags)effects.ShaderFlags;
 
         var dayPalette = textureSource.GetSimpleTexture(paletteManager.Day.Texture);
         var nightTexture = paletteManager.Night?.Texture ?? paletteManager.Day.Texture;

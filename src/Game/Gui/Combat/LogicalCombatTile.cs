@@ -63,6 +63,7 @@ public class LogicalCombatTile : UiElement
 
     void OnRightClick()
     {
+        Raise(new CancelCombatTargetPickEvent());
         var contents = _battle.GetTile(_tileIndex);
         var sheet = contents?.Effective;
 
@@ -92,7 +93,18 @@ public class LogicalCombatTile : UiElement
 
         var options = new List<ContextMenuOption>();
 
-        if (sheet?.Type == CharacterType.Party)
+        // An entry that is not possible at the moment is yellow and tells the reason (MAIN.EXE 0x567a4)
+        void Add(TextId text, IEvent action, bool isPossible = true, Base.SystemText reason = default) =>
+            options.Add(new ContextMenuOption(
+                S(text, !isPossible),
+                isPossible ? action : new DescriptionTextEvent(tf.Format(reason)),
+                ContextMenuGroup.Actions));
+
+        const PlayerConditions helpless = PlayerConditions.Unconscious | PlayerConditions.Paralysed | PlayerConditions.Asleep;
+        const PlayerConditions outOfControl = PlayerConditions.Panicking | PlayerConditions.Insane;
+        var conditions = contents == null ? PlayerConditions.None : _battle.GetConditions(contents);
+
+        if (sheet?.Type == CharacterType.Party && (conditions & outOfControl) == 0)
         {
             var actor = contents.SheetId;
 
@@ -101,22 +113,23 @@ public class LogicalCombatTile : UiElement
                 new QueueCombatActionEvent(actor, CombatAction.None, -1),
                 ContextMenuGroup.Actions));
 
-            options.Add(new ContextMenuOption(
-                S(Base.SystemText.Combat_Attack, sheet.DisplayDamage <= 0),
-                new QueueCombatActionEvent(actor, CombatAction.Melee, -1),
-                ContextMenuGroup.Actions));
+            bool canFight = (conditions & (helpless | PlayerConditions.Fleeing)) == 0;
+            Add(Base.SystemText.Combat_Attack,
+                new BeginCombatTargetPickEvent(actor, CombatAction.Melee), // Next left-click on a monster chooses the target
+                canFight && sheet.DisplayDamage > 0,
+                canFight ? Base.SystemText.Combat_CannotCauseDamage : Base.SystemText.Combat_CannotAttack);
 
-            options.Add(new ContextMenuOption(
-                S(Base.SystemText.Combat_Move),
+            Add(Base.SystemText.Combat_Move,
                 new BeginCombatTargetPickEvent(actor, CombatAction.Move), // Next left-click on a tile completes the move
-                ContextMenuGroup.Actions));
+                canFight,
+                Base.SystemText.Combat_UnableToMove);
 
-            if (sheet.Magic.KnownSpells.Count > 0)
+            if (sheet.Magic.SpellClasses != 0 && canFight && (conditions & PlayerConditions.Irritated) == 0)
             {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.Combat_UseMagic),
+                Add(Base.SystemText.Combat_UseMagic,
                     new ShowCombatSpellMenuEvent(actor), // Spell list menu → target tile pick
-                    ContextMenuGroup.Actions));
+                    sheet.Magic.KnownSpells.Count > 0,
+                    Base.SystemText.PartyPopup_DoesNotKnowAnySpellsYet);
             }
 
             if (sheet.Inventory.EnumerateAll().Any(IsMagicItem))
@@ -130,22 +143,24 @@ public class LogicalCombatTile : UiElement
             // Flee is the back-row Retreat action (party occupies the bottom row in the
             // combat grid → row index CombatRows-1). The original engine's gate is at
             // fcn.0004f5d3: only members in row 0/CombatRows-1 can flee.
-            int row = _tileIndex / SavedGame.CombatColumns;
-            bool canFlee = row == SavedGame.CombatRows - 1
-                        || row == 0;
-            if (canFlee)
+            if (_tileIndex / SavedGame.CombatColumns == SavedGame.CombatRows - 1)
             {
-                options.Add(new ContextMenuOption(
-                    S(Base.SystemText.Combat_Flee),
+                Add(Base.SystemText.Combat_Flee,
                     new QueueCombatActionEvent(actor, CombatAction.Retreat, -1),
-                    ContextMenuGroup.Actions));
+                    (conditions & helpless) == 0,
+                    Base.SystemText.Combat_CannotGetAway);
             }
         }
 
-        options.Add(new ContextMenuOption(
-            S(Base.SystemText.Combat_AdvanceParty),
-            new CombatAdvancePartyEvent(), // queue a one-row-forward Move for the whole party
-            ContextMenuGroup.Actions2));
+        if (sheet?.Type == CharacterType.Party && _battle.CanAdvance)
+        {
+            options.Add(new ContextMenuOption(
+                S(Base.SystemText.Combat_AdvanceParty, _battle.HasAdvanced),
+                _battle.HasAdvanced
+                    ? new DescriptionTextEvent(tf.Format(Base.SystemText.Combat_PartyHasAlreadyAdvanced))
+                    : new CombatAdvancePartyEvent(), // The monsters come one row closer
+                ContextMenuGroup.Actions2));
+        }
 
         options.Add(new ContextMenuOption(
             S(Base.SystemText.Combat_Observe),
@@ -157,10 +172,7 @@ public class LogicalCombatTile : UiElement
             new PushSceneEvent(SceneId.MainMenu),
             ContextMenuGroup.System));
 
-        options.Add(new ContextMenuOption(
-            S(Base.SystemText.Combat_EndCombat),
-            new EndCombatEvent(CombatResult.Victory),
-            ContextMenuGroup.System));
+        // "End combat" is only shown in the debug mode of the original (0x56a92)
 
         var uiPosition = window.PixelToUi(cursorManager.Position);
         Raise(new ContextMenuEvent(uiPosition, heading, options));

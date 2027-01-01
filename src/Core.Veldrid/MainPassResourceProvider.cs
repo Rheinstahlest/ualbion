@@ -16,6 +16,10 @@ public sealed class MainPassResourceProvider : Component, IResourceProvider, IDi
 
     public IResourceSetHolder ResourceSet => _passSet;
 
+    /// <summary>How many pixels of the picture belong to one pixel of the window, in one direction</summary>
+    public Func<int> GetScale { get; init; } = static () => 1;
+    public Func<bool> IsEnabled { get; init; } = static () => true;
+
     public MainPassResourceProvider(IFramebufferHolder target, ICameraProvider cameraProvider)
     {
         _cameraProvider = cameraProvider ?? throw new ArgumentNullException(nameof(cameraProvider));
@@ -33,8 +37,11 @@ public sealed class MainPassResourceProvider : Component, IResourceProvider, IDi
 
     void UpdatePerFrameResources(IFramebufferHolder target)
     {
+        if (!IsEnabled())
+            return;
+
         var camera = _cameraProvider.Camera;
-        camera.Viewport = new Vector2(target.Width, target.Height);
+        camera.Viewport = new Vector2(target.Width, target.Height) / Math.Max(1, GetScale());
 
         _cameraUniform.Data = new CameraUniform
         {

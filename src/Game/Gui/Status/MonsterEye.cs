@@ -18,16 +18,23 @@ public class MonsterEye : Dialog
     static readonly (int, int) Size = (32, 27);
     readonly UiSpriteElement _sprite;
 
+    bool _isCovered; // by a picture
+
     public MonsterEye() : base(DialogPositioning.TopLeft)
     {
         On<FastClockEvent>(_ => Update());
+        On<CoverMapEvent>(e =>
+        {
+            _isCovered = e.IsCovered;
+            Update();
+        });
         _sprite = new UiSpriteElement(AssetId.None);
         AttachChild(new FixedPositionStacker().Add(_sprite, Position.Item1, Position.Item2, Size.Item1, Size.Item2));
     }
 
     void Update()
     {
-        bool active = ((Resolve<IGameState>()?.ActiveItems ?? 0) & ActiveItems.MonsterEye) != 0;
+        bool active = !_isCovered && ((Resolve<IGameState>()?.ActiveItems ?? 0) & ActiveItems.MonsterEye) != 0;
         foreach (var child in Children)
             child.IsActive = active;
 

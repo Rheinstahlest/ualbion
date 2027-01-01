@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Numerics;
 using UAlbion.Api;
 using UAlbion.Api.Eventing;
@@ -45,6 +45,7 @@ static class Albion
         if (commandLine.TraceEnabled)
             UAlbion.Game.TraceLog.Init(commandLine.TracePath);
 
+        global.Attach(new UAlbion.Game.Diag.SessionLogger());
         RegisterComponents(global, commandLine);
         ConfigureMenus(global);
 
@@ -109,6 +110,7 @@ static class Albion
                 .Add(new ConversationManager())
                 .Add(new PaletteManager())
                 .Add(new ClockWidget())
+                .Add(new LightTimingText())
                 .Add(new MonsterEye()))
 
             .Add(new DungeonScene()
@@ -138,6 +140,7 @@ static class Albion
             .Add(new CombatScene()
                 .Add(new StatusBar())
                 .Add(new DialogManager())
+                .Add(new ConversationManager())
                 .Add(new PaletteManager())
                 .Add(new MonsterFactory())
             )
@@ -177,6 +180,7 @@ static class Albion
             new Autosaver(),
             new UAlbion.Game.Magic.PartyMagicMenu(),
             new PlaceActionManager(),
+            new ActionManager(),
             new GameClock(),
             new IdleClock(),
             new SlowClock(),
@@ -194,6 +198,14 @@ static class Albion
             new LayoutManager(),
             new InventoryScreenManager(),
             new UAlbion.Game.Gui.Menus.ExtrasMenuManager(),
+            new UAlbion.Game.Gui.Menus.DebugMenuManager(),
+            new UAlbion.Game.Gui.Notebook(),
+            new UAlbion.Game.State.RandomChests(),
+            new UAlbion.Game.Extensions.ExtensionManager(), // Mods without programming, the diary
+            new UAlbion.Game.Visual.TextureRefiner(),
+            new UAlbion.Game.Visual.PostEffectManager(),
+            new UAlbion.Core.Veldrid.LightFieldRenderer(),
+            new UAlbion.Core.Veldrid.WaterFieldTexture(),
             new CombatManager(),
             new UAlbion.Game.Diag.DiagnosticsManager(), // harness-only diagnostic events
             //new DiagWindow()
@@ -227,7 +239,6 @@ static class Albion
         }
 
         gameServices.Add(new UAlbion.Game.Veldrid.SaveThumbnailManager()); // #74: capture save-slot thumbnails
-        gameServices.Add(new UAlbion.Core.Veldrid.TextRasterizer()); // crisp native-res text for the modern UI
         gameServices.Add(new UAlbion.Core.Veldrid.RgbaImageLoader()); // PNG -> texture for save thumbnails
 
         global.Attach(gameServices);
