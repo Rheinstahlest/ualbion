@@ -442,7 +442,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             return;
 
         ClearCombatScopedConditions();
-        Complete?.Invoke();
+        Close();
     }
 
     bool _combatEnded;
@@ -458,9 +458,19 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// </summary>
     public void AbortForLoad()
     {
-        if (_combatEnded)
-            return;
+        // The booty or the experience may still be shown, then the fight is over but not gone yet
         _combatEnded = true;
+        Close();
+    }
+
+    bool _isClosed;
+
+    void Close()
+    {
+        if (_isClosed)
+            return;
+
+        _isClosed = true;
         Complete?.Invoke();
     }
 
@@ -481,7 +491,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             return;
         }
         ClearCombatScopedConditions();
-        Complete?.Invoke();
+        Close();
     }
 
     /// <summary>
@@ -578,9 +588,10 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// <summary>
     /// "X is attacking Y with Z!" or "X attacks Y!" if there is no weapon (MAIN.EXE 0x4ec57)
     /// </summary>
-    void ShowAttackMessage(ICombatParticipant attacker, ICombatParticipant victim)
+    static ItemId GetWeapon(ICombatParticipant p) => p?.Effective?.Inventory?.RightHand?.Item ?? AssetId.None;
+
+    void ShowAttackMessage(ICombatParticipant attacker, ICombatParticipant victim, ItemId weapon)
     {
-        var weapon = attacker?.Effective?.Inventory?.RightHand?.Item ?? AssetId.None;
         if (weapon.Type == AssetType.Item)
             ShowCombatMessage(Base.SystemText.CombatMsg_XIsAttackingXWithX, attacker, victim, weapon);
         else
@@ -750,24 +761,27 @@ public class Battle : GameComponent, IReadOnlyBattle
                 available |= MonsterAi.AvailableActions.Magic;
 
             var aiRng = Resolve<IRandom>();
+            ICombatParticipant victim = null;
+            bool shoots = false;
             var picked = MonsterAi.ChooseNormalAction(available, () => aiRng.Generate(16), bit => bit switch
             {
                 MonsterAi.AvailableActions.Magic => TryMonsterCast(attacker),
-                MonsterAi.AvailableActions.Melee => true, // resolved by the strike loop below
-                // Ranged commits when the mob holds a usable long-range weapon (typeid 6
-                // + ammo per fcn.000513bf); the strike pipeline rolls LongRangeCombat.
-                MonsterAi.AvailableActions.Ranged => RangedUsable(attacker),
+                MonsterAi.AvailableActions.Melee => PrepareMelee(attacker, out victim, out shoots),
+                MonsterAi.AvailableActions.Ranged => PrepareRanged(attacker, out victim, out shoots),
                 _ => false,
             });
 
-            if (picked == MonsterAi.AvailableActions.Magic)
-                return; // the cast already resolved this turn
+            if (picked == MonsterAi.AvailableActions.None || victim == null)
+                return; // Nothing is possible, or it has already cast a spell or come closer
+
+            await Strike(attacker, victim, shoots);
+            return;
         }
 
         // Pull the player's queued choice (if any). Defaults to Melee for unset members
-        // and for all monsters — matches the original engine's behaviour where unconfigured
+        // — matches the original engine's behaviour where unconfigured
         // combatants fall back to attack-nearest.
-        var pending = forParty ? ConsumePendingAction(attacker) : DefaultAction;
+        var pending = ConsumePendingAction(attacker);
         var chosenAction = pending.Action;
         var chosenTile = pending.TargetTile;
 
@@ -813,7 +827,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             return;
         }
 
-        await ResolveAttackAction(attacker, forParty, chosenTile);
+        await ResolveAttackAction(attacker, chosenTile);
     }
 
     /// <summary>
@@ -825,7 +839,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// when the target dies (snd 453 in the original), the ammo reserve empties (454) or
     /// the weapon breaks — NOT on a successful hit.
     /// </summary>
-    async AlbionTask ResolveAttackAction(ICombatParticipant attacker, bool forParty, int chosenTile)
+    async AlbionTask ResolveAttackAction(ICombatParticipant attacker, int chosenTile)
     {
         bool ranged = RangedUsable(attacker);
         ICombatParticipant target = null;
@@ -842,7 +856,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             // Melee reach: the target must be Chebyshev-adjacent (fcn.0004d512).
             if (target != null && !IsAdjacent(attacker, target))
                 target = null;
-            target ??= forParty ? AdjacentEnemy(attacker) : ChooseTarget(attacker, x => IsAdjacent(attacker, x));
+            target ??= AdjacentEnemy(attacker);
 
             if (target == null)
             {
@@ -854,11 +868,16 @@ public class Battle : GameComponent, IReadOnlyBattle
         }
         else
         {
-            target ??= forParty ? LiveParticipants(forParty: false).FirstOrDefault() : ChooseTarget(attacker, _ => true);
+            target ??= LiveParticipants(forParty: false).FirstOrDefault();
             if (target == null)
                 return;
         }
 
+        await Strike(attacker, target, ranged);
+    }
+
+    async AlbionTask Strike(ICombatParticipant attacker, ICombatParticipant target, bool ranged)
+    {
         int strikes = attacker?.Effective?.Combat?.ActionPoints ?? 1;
         if (strikes < 1) strikes = 1;
         // Hurry doubles the strike count — the original's "powered" flag at
@@ -866,32 +885,108 @@ public class Battle : GameComponent, IReadOnlyBattle
         if (CombatBuffs.IsBerserk(attacker))
             strikes <<= 1;
 
-        int ammoReserve = ranged ? CountAmmo(attacker) : int.MaxValue;
-        int missile = ranged ? GetMissile(attacker) : -1;
         for (int strike = 0; strike < strikes; strike++)
         {
             if (LifePoints(target) <= 0)
                 return; // target tile empty mid-action — remaining strikes are lost (snd 453)
 
-            if (ranged && ammoReserve != int.MaxValue)
-            {
-                if (ammoReserve <= 0)
-                {
-                    // Reserve exhausted: SYSTEXTS 454 + no further strikes (fcn.0004f4da @0x4f5a9 —
-                    // a message, not a sample; docs/re/RE_COMBATAUDIO.md).
-                    ShowCombatMessage(Base.SystemText.CombatMsg_XHasUsedUpHisAmmunition, attacker);
-                    return;
-                }
-                missile = GetMissile(attacker); // Before the last round is gone
-                ConsumeAmmo(attacker); // consumed BEFORE the to-hit roll — misses burn ammo
-                ammoReserve--;
-            }
-
-            await ApplyMeleeAttack(attacker, target, missile);
-            if (Exchange == null || _combatEnded)
+            bool canGoOn = await ApplyMeleeAttack(attacker, target, ranged);
+            if (Exchange == null || _combatEnded || !canGoOn)
                 return;
         }
     }
+
+    // The monster has chosen to shoot. Without a weapon for that it looks for another one (MAIN.EXE 0x50488)
+    bool PrepareRanged(ICombatParticipant monster, out ICombatParticipant victim, out bool shoots)
+    {
+        var type = RangedUsable(monster) ? ItemType.LongRangeWeapon : ChangeWeapon(monster);
+        return Prepare(monster, type, out victim, out shoots);
+    }
+
+    // The monster wants to fight at close range, even if it holds a bow (0x50651)
+    bool PrepareMelee(ICombatParticipant monster, out ICombatParticipant victim, out bool shoots)
+    {
+        var type = CanHurt(monster) ? ItemType.CloseRangeWeapon : ChangeWeapon(monster);
+        return Prepare(monster, type, out victim, out shoots);
+    }
+
+    bool Prepare(ICombatParticipant monster, ItemType? type, out ICombatParticipant victim, out bool shoots)
+    {
+        victim = null;
+        shoots = type == ItemType.LongRangeWeapon;
+        if (type == null)
+            return false;
+
+        victim = ChooseTarget(monster, shoots ? _ => true : x => IsAdjacent(monster, x));
+        return victim != null || !shoots && ApproachMove(monster);
+    }
+
+    static bool CanHurt(ICombatParticipant p) => p.Effective?.Combat is { } combat && DamageCalculator.TotalAttack(combat) > 0; // 0x37455
+
+    /// <summary>
+    /// Puts the weapon away and takes the first one from the backpack that can be used (MAIN.EXE 0x50f52). The original asks
+    /// for a free hand of somebody else, the member whose inventory was open the last time. So the new weapon gets lost, and
+    /// whoever has no other one still throws his own away.
+    /// </summary>
+    ItemType? ChangeWeapon(ICombatParticipant p)
+    {
+        if (p is not Monster monster)
+            return null;
+
+        bool isFixed = ReadVar(V.Game.Bugfixes.MonsterWeapons);
+        var inventory = monster.Inventory;
+        ItemSlot found = null, ammo = null;
+        ItemType? type = null;
+        foreach (var slot in inventory.BackpackSlots)
+        {
+            var item = GetUsable(slot);
+            if (item?.TypeId is not (ItemType.CloseRangeWeapon or ItemType.LongRangeWeapon))
+                continue;
+
+            if (item.TypeId == ItemType.LongRangeWeapon && item.AmmoType != AmmunitionType.Intrinsic)
+            {
+                ammo = inventory.BackpackSlots.FirstOrDefault(x => GetUsable(x) is { TypeId: ItemType.Ammo } y && y.AmmoType == item.AmmoType);
+                if (ammo == null)
+                    continue;
+            }
+
+            (found, type) = (slot, item.TypeId);
+            break;
+        }
+
+        if (found != null || !isFixed)
+        {
+            var old = inventory.RightHand.Item;
+            if (inventory.RightHand.Item.Type == AssetType.Item)
+            {
+                _loot.Add(inventory.RightHand.DeepClone());
+                inventory.RightHand.Clear();
+            }
+
+            if (found != null)
+                TakeInHand(found, inventory.RightHand);
+            if (ammo != null)
+                TakeInHand(ammo, inventory.LeftHand);
+
+            monster.ItemsChanged();
+            Info($"[Combat] {monster.SheetId} puts {old} away, new weapon: {monster.Inventory.RightHand}");
+        }
+
+        return type ?? (CanHurt(monster) ? ItemType.CloseRangeWeapon : null);
+
+        void TakeInHand(ItemSlot from, ItemSlot to)
+        {
+            if (isFixed)
+                to.Set(from.Item, 1, from.Flags, from.Charges, from.Enchantment);
+            if (--from.Amount == 0)
+                from.Clear();
+        }
+    }
+
+    ItemData GetUsable(IReadOnlyItemSlot slot) =>
+        slot != null && slot.Item.Type == AssetType.Item && (slot.Flags & ItemSlotFlags.Broken) == 0
+            ? Assets.LoadItem(slot.Item)
+            : null;
 
     bool IsAdjacent(ICombatParticipant a, ICombatParticipant b)
     {
@@ -933,13 +1028,13 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// (50/50 random order), else stop. Up to clamp(Speed/30, 1, 3) steps; a blocked
     /// funnel truncates the move (no backtracking).
     /// </summary>
-    void ApproachMove(ICombatParticipant mover)
+    bool ApproachMove(ICombatParticipant mover)
     {
         int tile = TileOf(mover);
-        if (tile < 0) return;
+        if (tile < 0) return false;
         var enemy = IsParty(mover) ? LiveParticipants(forParty: false).FirstOrDefault() : ChooseTarget(mover, _ => true); // 0x50833
         int targetCol = enemy != null ? TileOf(enemy) % SavedGame.CombatColumns : -1;
-        GreedyStep(mover, towardRow: IsParty(mover) ? -1 : +1, targetCol);
+        return GreedyStep(mover, towardRow: IsParty(mover) ? -1 : +1, targetCol);
     }
 
     /// <summary>
@@ -966,10 +1061,10 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// sideways (toward targetCol when given, else 50/50 random first side), up to
     /// clamp(Speed/30, 1, 3) steps. Commits the final tile through MoveCombatantDirect.
     /// </summary>
-    void GreedyStep(ICombatParticipant mover, int towardRow, int targetCol)
+    bool GreedyStep(ICombatParticipant mover, int towardRow, int targetCol)
     {
         int tile = TileOf(mover);
-        if (tile < 0) return;
+        if (tile < 0) return false;
         int col = tile % SavedGame.CombatColumns, row = tile / SavedGame.CombatColumns;
         int steps = Math.Clamp((mover.Effective?.Attributes?.Speed?.Current ?? 0) / 30, 1, 3);
         var rng = Resolve<IRandom>();
@@ -988,21 +1083,25 @@ public class Battle : GameComponent, IReadOnlyBattle
         for (int s = 0; s < steps; s++)
         {
             int nr = row + towardRow;
-            int sideFirst = targetCol >= 0
-                ? Math.Sign(targetCol - col) is int sign && sign != 0 ? sign : (rng.Generate(2) == 0 ? -1 : 1)
-                : (rng.Generate(2) == 0 ? -1 : 1);
+            // Only towards the target if there is one, otherwise one side after the other (0x50a2c)
+            int side = targetCol >= 0
+                ? targetCol < col ? -1 : 1
+                : rng.Generate(2) == 0 ? -1 : 1;
 
-            if (nr >= 0 && nr < SavedGame.CombatRows && Free(col, nr)) { row = nr; }
-            else if (nr >= 0 && nr < SavedGame.CombatRows && Free(col + sideFirst, nr)) { col += sideFirst; row = nr; }
-            else if (nr >= 0 && nr < SavedGame.CombatRows && Free(col - sideFirst, nr)) { col -= sideFirst; row = nr; }
-            else if (targetCol >= 0 && col != targetCol && Free(col + sideFirst, row)) { col += sideFirst; }
+            if (Free(col, nr)) { row = nr; }
+            else if (Free(col + side, nr)) { col += side; row = nr; }
+            else if (targetCol < 0 && Free(col - side, nr)) { col -= side; row = nr; }
+            else if (targetCol >= 0 && Free(col + side, row)) { col += side; }
             else break; // stuck — partial path kept
             waypoints.Add(row * SavedGame.CombatColumns + col);
         }
 
         int dest = row * SavedGame.CombatColumns + col;
-        if (dest != tile)
-            MoveCombatantDirect(mover, tile, dest, waypoints);
+        if (dest == tile)
+            return false;
+
+        MoveCombatantDirect(mover, tile, dest, waypoints);
+        return true;
     }
 
     /// <summary>Commit a validated move (grid swap + message + trap trigger) without range checks.</summary>
@@ -1115,7 +1214,7 @@ public class Battle : GameComponent, IReadOnlyBattle
 
         if (candidates.Count == 0)
             return false;
-        await ApplyMeleeAttack(p, candidates[rng.Generate(candidates.Count)], ranged ? GetMissile(p) : -1);
+        await ApplyMeleeAttack(p, candidates[rng.Generate(candidates.Count)], ranged);
         return true;
     }
 
@@ -1143,7 +1242,8 @@ public class Battle : GameComponent, IReadOnlyBattle
             lp: LifePoints(m),
             maxLp: sheet.Combat?.LifePoints?.Max ?? 1,
             row: row,
-            morale: sheet.Morale);
+            morale: sheet.Morale,
+            sp: SpellPoints(m));
     }
 
     /// <summary>
@@ -1161,13 +1261,8 @@ public class Battle : GameComponent, IReadOnlyBattle
         if (weapon.AmmoType == UAlbion.Formats.Assets.Inv.AmmunitionType.Intrinsic)
             return true;
 
-        // Matching ammo can be in the BACKPACK, not just an equipped slot — Albion has no
-        // dedicated ammo body-slot, arrows/bolts live in the pack and the bow draws from
-        // them (RE 5A: "backpack stacks refill the equipped slot, so the backpack depletes
-        // first"). Must scan the whole inventory exactly like CountAmmo — the old
-        // body-parts-only check reported a bow+pack-arrows loadout as unusable, silently
-        // downgrading every ranged attacker to a melee approach move.
-        foreach (var eq in p.Effective.Inventory.EnumerateAll())
+        // It has to be in the hand. The backpack only fills it up again, see SpendMissile.
+        foreach (var eq in p.Effective.Inventory.EnumerateBodyParts())
         {
             if (eq == null || eq.Item.Type != AssetType.Item || (eq.Flags & UAlbion.Formats.Assets.Inv.ItemSlotFlags.Broken) != 0)
                 continue;
@@ -1203,47 +1298,43 @@ public class Battle : GameComponent, IReadOnlyBattle
         return weapon.AmmoAnim;
     }
 
-    /// <summary>Total matching ammo available (equipped + backpack stacks) for the strike loop.</summary>
-    int CountAmmo(ICombatParticipant p)
-    {
-        var slot = p?.Effective?.Inventory?.RightHand;
-        if (slot == null || slot.Item.Type != AssetType.Item)
-            return 0;
-        var weapon = Assets.LoadItem(slot.Item);
-        if (weapon == null)
-            return 0;
-        if (weapon.AmmoType == UAlbion.Formats.Assets.Inv.AmmunitionType.Intrinsic)
-            return int.MaxValue; // self-sufficient (a flag-0x10 weapon consumes itself via the charge path)
-
-        int total = 0;
-        foreach (var s in p.Effective.Inventory.EnumerateAll())
-        {
-            if (s == null || s.Item.Type != AssetType.Item || (s.Flags & UAlbion.Formats.Assets.Inv.ItemSlotFlags.Broken) != 0)
-                continue;
-            var item = Assets.LoadItem(s.Item);
-            if (item?.TypeId == UAlbion.Formats.Assets.Inv.ItemType.Ammo && item.AmmoType == weapon.AmmoType)
-                total += (int)s.Amount;
-        }
-        return total;
-    }
-
     /// <summary>
-    /// Consume one round of ammo (fcn.0004f3e2/fcn.0004f4da: backpack stacks refill the
-    /// equipped slot, so the backpack depletes first). Party members only — monster
-    /// inventories are transient clones (their reserve is tracked by the strike loop).
+    /// Every shot uses up one piece of the ammunition, or the weapon itself if it is thrown (MAIN.EXE 0x4f3e2). Monsters run
+    /// out of it too. Returns false if that was the last one.
     /// </summary>
-    void ConsumeAmmo(ICombatParticipant p)
+    bool SpendMissile(ICombatParticipant p)
     {
-        if (p?.SheetId.Type != AssetType.PartySheet)
-            return;
-        var slot = p.Effective?.Inventory?.RightHand;
-        if (slot == null || slot.Item.Type != AssetType.Item)
-            return;
-        var weapon = Assets.LoadItem(slot.Item);
-        if (weapon == null || weapon.AmmoType == UAlbion.Formats.Assets.Inv.AmmunitionType.Intrinsic)
-            return;
+        const ItemFlags usedUp = ItemFlags.Unk4; // 0x10, e.g. throwing daggers and stones
+        var inventory = p.Effective?.Inventory;
+        var weapon = inventory?.RightHand is { } hand && hand.Item.Type == AssetType.Item ? Assets.LoadItem(hand.Item) : null;
+        if (weapon == null)
+            return true;
 
-        Raise(new ConsumeAmmoEvent(new PartyMemberId(AssetType.PartyMember, p.SheetId.Id), weapon.AmmoType));
+        bool hasAmmo = weapon.AmmoType != AmmunitionType.Intrinsic
+            && GetUsable(inventory.LeftHand) is { TypeId: ItemType.Ammo } ammo
+            && ammo.AmmoType == weapon.AmmoType;
+
+        if (!hasAmmo && (weapon.Flags & usedUp) == 0)
+            return true;
+
+        var slotId = hasAmmo ? ItemSlotId.LeftHand : ItemSlotId.RightHand;
+        if (p is Monster monster)
+        {
+            var equipped = monster.Inventory.GetSlot(slotId);
+            var stack = monster.Inventory.BackpackSlots.FirstOrDefault(x => x.Item == equipped.Item) ?? equipped;
+            if (--stack.Amount == 0)
+                stack.Clear();
+            monster.ItemsChanged();
+        }
+        else
+            Raise(new ConsumeAmmoEvent(new PartyMemberId(AssetType.PartyMember, p.SheetId.Id), slotId));
+
+        if (p.Effective.Inventory.GetSlot(slotId) is { } left && !left.Item.IsNone)
+            return true;
+
+        Info($"[Combat] {p.SheetId} has nothing left to shoot or throw");
+        ShowCombatMessage(Base.SystemText.CombatMsg_XHasUsedUpHisAmmunition, p);
+        return false;
     }
 
     /// <summary>
@@ -1889,6 +1980,8 @@ public class Battle : GameComponent, IReadOnlyBattle
         var conds = p?.Effective?.Combat?.Conditions ?? UAlbion.Formats.Assets.Sheets.PlayerConditions.None;
         if (p != null && _liveConditions.TryGetValue(p, out var extra))
             conds |= extra;
+        if (p != null && CombatBuffs.IsBlind(p))
+            conds |= UAlbion.Formats.Assets.Sheets.PlayerConditions.Blind;
         return conds;
     }
 
@@ -1985,7 +2078,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// bonuses already merged) + Berserk's battle buff, halved for weapon skills when
     /// Blind (fcn.00035fd5).
     /// </summary>
-    static int EffectiveSkillFor(ICombatParticipant p, CombatBuffs.BuffKind buffKind, bool isWeaponSkill)
+    int EffectiveSkillFor(ICombatParticipant p, CombatBuffs.BuffKind buffKind, bool isWeaponSkill)
     {
         int skill = buffKind switch
         {
@@ -1995,7 +2088,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             _ => 0
         };
         skill += CombatBuffs.Bonus(p, buffKind);
-        bool blind = ((p?.Effective?.Combat?.Conditions ?? 0) & UAlbion.Formats.Assets.Sheets.PlayerConditions.Blind) != 0;
+        bool blind = (Conditions(p) & UAlbion.Formats.Assets.Sheets.PlayerConditions.Blind) != 0;
         return DamageCalculator.EffectiveSkill(skill, isWeaponSkill, blind);
     }
 
@@ -2023,40 +2116,31 @@ public class Battle : GameComponent, IReadOnlyBattle
             ? TryResolve<IGameState>()?.GetActiveSpellPct(new PartyMemberId(AssetType.PartyMember, p.SheetId.Id), type) ?? 0
             : 0;
 
-    /// <summary>True when the combatant's weapon hand holds a LongRangeWeapon (ItemType 6).</summary>
-    bool HasRangedWeapon(ICombatParticipant p)
-    {
-        var slot = p?.Effective?.Inventory?.RightHand;
-        if (slot == null || slot.Item.Type != AssetType.Item)
-            return false;
-        return Assets.LoadItem(slot.Item)?.TypeId == UAlbion.Formats.Assets.Inv.ItemType.LongRangeWeapon;
-    }
-
-    async AlbionTask ApplyMeleeAttack(ICombatParticipant attacker, ICombatParticipant defender, int missile)
+    // Returns false if the rest of the strikes is lost: the last piece of the ammunition is gone, or the weapon is broken
+    async AlbionTask<bool> ApplyMeleeAttack(ICombatParticipant attacker, ICombatParticipant defender, bool ranged)
     {
         var a = attacker?.Effective?.Combat;
         var d = defender?.Effective?.Combat;
         if (a == null || d == null || d.LifePoints == null)
-            return;
+            return false;
+
+        bool canGoOn = true;
+        int missile = ranged ? GetMissile(attacker) : -1; // Before the last piece is gone
 
         // The order of MAIN.EXE 0x4eac1 and 0x4f057: the attack is shown and then named, and the result follows. Each
         // animation is over before the next step begins.
         await RaiseA(new CombatStrikeEvent(TileOf(attacker), TileOf(defender), missile));
         if (Exchange == null || _combatEnded)
-            return;
-        ShowAttackMessage(attacker, defender);
+            return canGoOn;
+        var weapon = GetWeapon(attacker); // It can be gone after the throw
+        if (ranged)
+            canGoOn = SpendMissile(attacker); // Before the to-hit roll, so a miss uses it up as well
+        ShowAttackMessage(attacker, defender, weapon);
         await ShowQueuedMessages();
         if (Exchange == null || _combatEnded)
-            return;
+            return canGoOn;
 
         var rng = Resolve<IRandom>();
-
-        // Weapon-type gate: a LongRangeWeapon (ItemType 6) in the weapon hand routes the
-        // strike through the RANGED callback semantics (fcn.0004f057) — the to-hit roll
-        // uses LongRangeCombat instead of CloseRangeCombat. Ammunition (AmmoType match +
-        // one round consumed per strike before the to-hit roll) is handled in
-        // ResolveAttackAction via RangedUsable/CountAmmo/ConsumeAmmo (RE 5A).
-        bool ranged = HasRangedWeapon(attacker);
 
         // 1. TO-HIT: the attacker's weapon skill vs 100 (RE'd from the attack completion
         // callbacks fcn.0004eac1/fcn.0004f057 — RollSkill fcn.00035bdc). There is NO
@@ -2074,14 +2158,18 @@ public class Battle : GameComponent, IReadOnlyBattle
             Raise(new CombatHitEvent(TileOf(defender), 0, false, false)); // miss — shows "0"
             ShowCombatMessage(Base.SystemText.CombatMsg_XMissesHisVictim, attacker, defender);
             await ShowQueuedMessages();
-            return;
+            return canGoOn;
         }
 
         // 2. Equipment wear (fcn.0004f920): every swing that passes the to-hit roll wears
         // the attacker's weapon and the defender's chest + head pieces (break-rate vs 1000).
-        RollEquipmentBreak(attacker, UAlbion.Formats.Assets.Inv.ItemSlotId.RightHand, rng);
+        if (RollEquipmentBreak(attacker, UAlbion.Formats.Assets.Inv.ItemSlotId.RightHand, rng))
+            canGoOn = false;
         RollEquipmentBreak(defender, UAlbion.Formats.Assets.Inv.ItemSlotId.Chest, rng);
         RollEquipmentBreak(defender, UAlbion.Formats.Assets.Inv.ItemSlotId.Head, rng);
+
+        a = attacker.Effective?.Combat ?? a; // Without the broken and the thrown things
+        d = defender.Effective?.Combat ?? d;
 
         // 3. CRITICAL HIT: CriticalHit skill vs 100 → a LETHAL hit (damage = the target's
         // current LP), not a multiplier; blocked entirely by the target's crit-immunity
@@ -2097,7 +2185,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             ShowCombatMessage(Base.SystemText.CombatMsg_XMakesCriticalHit, attacker, defender);
             await ShowQueuedMessages();
             if (Exchange == null || _combatEnded)
-                return;
+                return canGoOn;
         }
         else
         {
@@ -2136,7 +2224,7 @@ public class Battle : GameComponent, IReadOnlyBattle
                 Raise(new CombatHitEvent(TileOf(defender), 0, false, false)); // absorbed — shows "0"
                 ShowCombatMessage(Base.SystemText.CombatMsg_NoDamageDone, attacker, defender);
                 await ShowQueuedMessages();
-                return;
+                return canGoOn;
             }
         }
 
@@ -2148,7 +2236,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         // The victim recoils under the splash before the sound and the message (MAIN.EXE 0x4dec9)
         await RaiseA(new CombatImpactEvent(TileOf(defender), amount));
         if (Exchange == null || _combatEnded)
-            return;
+            return canGoOn;
 
         var current = LifePoints(defender);
         var next = Math.Max(0, current - amount);
@@ -2180,7 +2268,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         ShowDamageMessage(defender, amount);
         await ShowQueuedMessages();
         if (Exchange == null || _combatEnded)
-            return;
+            return canGoOn;
 
         if (next == 0)
         {
@@ -2188,7 +2276,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             RemoveMonsterCorpse(defender);
             await death;
             if (Exchange == null || _combatEnded)
-                return;
+                return canGoOn;
         }
 
         InfectVictim(attacker, defender);
@@ -2196,6 +2284,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         // Post-strike final-boss surrender check (the WIN condition). Covers melee + ranged since
         // both route through here.
         TryBossSurrender(attacker);
+        return canGoOn;
     }
 
     // Final-boss "asks for surrender" = combat outcome 4 = the canonical WIN (docs/re/RE_ASK_SURRENDER.md).
@@ -2224,42 +2313,34 @@ public class Battle : GameComponent, IReadOnlyBattle
     }
 
     /// <summary>
-    /// Equipment wear roll, RE'd from MAIN.EXE fcn.0004f920 (corrected by RE batch 4 —
-    /// there is NO item morph): PercentRoll(item break-rate, 1000) per connecting swing;
-    /// on success the slot is flagged broken (item id unchanged) and the message shown.
-    /// The original then moves the broken item to the post-combat LOOT LIST
-    /// (fcn.000665ce = AppendSlotToLootList) and empties the slot; we keep it equipped
-    /// with the Broken flag instead — a DELIBERATE equivalent-outcome deviation (the
-    /// player keeps the item either way; RepairItem clears the flag). Monster drops DO
-    /// go through the loot window. Party members only: monster kit isn't persistent.
+    /// Things can break with every hit (MAIN.EXE 0x4f920): the break rate of the item is out of 1000. It leaves the body at
+    /// once, so it doesn't help any more, and lies with the booty after the fight. This is the same for monsters.
     /// </summary>
-    void RollEquipmentBreak(ICombatParticipant p, UAlbion.Formats.Assets.Inv.ItemSlotId slotId, IRandom rng)
+    bool RollEquipmentBreak(ICombatParticipant p, ItemSlotId slotId, IRandom rng)
     {
-        if (p?.SheetId.Type != AssetType.PartySheet)
-            return;
-
-        var inv = p.Effective?.Inventory;
-        var slot = slotId switch
-        {
-            UAlbion.Formats.Assets.Inv.ItemSlotId.RightHand => inv?.RightHand,
-            UAlbion.Formats.Assets.Inv.ItemSlotId.Chest     => inv?.Chest,
-            UAlbion.Formats.Assets.Inv.ItemSlotId.Head      => inv?.Head,
-            _ => null
-        };
-        if (slot == null || slot.Item.IsNone || slot.Item.Type != AssetType.Item)
-            return;
-        if ((slot.Flags & UAlbion.Formats.Assets.Inv.ItemSlotFlags.Broken) != 0)
-            return;
+        var slot = p?.Effective?.Inventory?.GetSlot(slotId);
+        if (slot == null || slot.Item.Type != AssetType.Item)
+            return false;
 
         var item = Assets.LoadItem(slot.Item);
         if (item == null || !DamageCalculator.PercentRoll(item.BreakRate, rng.Generate(1000)))
-            return;
+            return false;
 
         Info($"[Combat] {p.SheetId}'s {item.Id} broke (rate {item.BreakRate}/1000)");
         TraceLog.Emit("item_broke", ("owner", p.SheetId), ("item", item.Id), ("slot", slotId));
-        Raise(new BreakInventorySlotEvent(new PartyMemberId(AssetType.PartyMember, p.SheetId.Id), slotId));
-        // The original moves the broken item to the post-combat loot list (it leaves the
-        // body slot); we keep it equipped+Broken for repairability, so don't add to loot.
+        _loot.Add(new ItemSlot(new InventorySlotId(InventoryType.CombatLoot, 0, ItemSlotId.None))
+            .Set(slot.Item, 1, slot.Flags | ItemSlotFlags.Broken, slot.Charges, slot.Enchantment));
+
+        ShowCombatMessage(Base.SystemText.CombatMsg_XIsBroken, null, null, default, item);
+        if (p is Monster monster)
+        {
+            monster.Inventory.GetSlot(slotId).Clear();
+            monster.ItemsChanged();
+        }
+        else
+            Raise(new BreakInventorySlotEvent(new PartyMemberId(AssetType.PartyMember, p.SheetId.Id), slotId));
+
+        return true;
     }
 
     protected override void Subscribed()

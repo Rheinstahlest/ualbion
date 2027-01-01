@@ -269,7 +269,7 @@ public class CombatActionPicker : GameComponent
         if (weapon.AmmoType == UAlbion.Formats.Assets.Inv.AmmunitionType.Intrinsic)
             return true;
 
-        foreach (var slot in actor.Effective.Inventory.EnumerateAll())
+        foreach (var slot in actor.Effective.Inventory.EnumerateBodyParts())
         {
             if (slot == null || slot.Item.Type != UAlbion.Config.AssetType.Item || (slot.Flags & UAlbion.Formats.Assets.Inv.ItemSlotFlags.Broken) != 0)
                 continue;

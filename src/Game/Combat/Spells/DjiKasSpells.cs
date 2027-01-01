@@ -36,9 +36,9 @@ public static class DjiKasSpells
         SpellEffectRegistry.Register(new DamageSpellEffect(Base.Spell.FrostAvalanche, k: 27, freezeBase: 3));
 
         // --- Blinding line: CONFIRMED Blind-only, NO damage component in the original ---
-        SpellEffectRegistry.Register(new InflictStatusEffect(Base.Spell.BlindingSpark, PlayerCondition.Blind));
-        SpellEffectRegistry.Register(new InflictStatusEffect(Base.Spell.BlindingRay,   PlayerCondition.Blind));
-        SpellEffectRegistry.Register(new InflictStatusEffect(Base.Spell.BlindingStorm, PlayerCondition.Blind));
+        SpellEffectRegistry.Register(new BlindingSpellEffect(Base.Spell.BlindingSpark));
+        SpellEffectRegistry.Register(new BlindingSpellEffect(Base.Spell.BlindingRay));
+        SpellEffectRegistry.Register(new BlindingSpellEffect(Base.Spell.BlindingStorm));
 
         // --- Status-inflict (mappings CONFIRMED) ---
         SpellEffectRegistry.Register(new InflictStatusEffect(Base.Spell.SleepSpores,  PlayerCondition.Asleep));

@@ -10,6 +10,7 @@ namespace UAlbion.Formats.Assets.Sheets;
 public class MonsterData
 {
     const int AnimationCount = 8;
+    const int Size = 0x112; // The 0x36 bytes before it belong to the backpack
 
     public SpriteId CombatGfx { get; set; }
     public byte Unk37 { get; set; } // Per-animation ping-pong playback bitfield (CONFIRMED by the battle-view RE pass - NOT an AI action mask). Bit n set = animation n plays forward-then-backward.
@@ -27,7 +28,6 @@ public class MonsterData
     {
         m ??= new MonsterData();
         var initial = s.Offset;
-        s.Pad(0x36);
         m.CombatGfx = SpriteId.SerdesU8(nameof(CombatGfx), m.CombatGfx, AssetType.MonsterGfx, mapping, s); // 36
         m.Unk37 = s.UInt8(nameof(Unk37), m.Unk37); // 37
         s.Pad(2); // 38
@@ -72,8 +72,8 @@ public class MonsterData
         m.HeightPercentage = s.Int16(nameof(HeightPercentage), m.HeightPercentage);
 
         var totalLength = s.Offset - initial;
-        if (totalLength != 0x148)
-            throw new FormatException($"Expected to process 0x148 bytes, but actually got {totalLength}");
+        if (totalLength != Size)
+            throw new FormatException($"Expected to process {Size} bytes, but actually got {totalLength}");
 
         return m;
     }

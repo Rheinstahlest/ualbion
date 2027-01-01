@@ -363,7 +363,9 @@ public class PlaceActionManager : GameComponent
             return;
 
         await Success(Base.SystemText.Shop_LeaderAndHisCompanionsAreLedToTheirRoomsWhereTheySpendAPeacefulNight);
-        await RaiseA(new RestEvent(8));
+        // The original takes the recovery from the event (0x68c72), but there it's 0 or 1 percent in all four inns
+        int percentage = Math.Max(ReadVar(V.Game.Bugfixes.InnsHeal) ? 50 : 1, (int)_service.Unk8);
+        await RaiseA(new RestEvent(0, percentage));
     }
 
     async AlbionTask Trade() // MAIN.EXE 0x6750c

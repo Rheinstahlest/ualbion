@@ -47,6 +47,10 @@ public class Monster : GameComponent, ICombatParticipant
     public override string ToString()
         => $"{_sheet.Id} at {CombatPosition} ({CombatPosition % SavedGame.CombatColumns}, {CombatPosition / SavedGame.CombatColumns})";
 
+    /// <summary>The things it carries. It uses them up and loses them during the fight, see <see cref="ItemsChanged"/></summary>
+    public UAlbion.Formats.Assets.Inv.Inventory Inventory => _sheet.Inventory;
+    public void ItemsChanged() => UpdateSheet();
+
     void UpdateSheet() => Effective = EffectiveSheetCalculator.GetEffectiveSheet(_sheet, Resolve<ISettings>(), Assets.LoadItem);
 
     void UpdatePosition()

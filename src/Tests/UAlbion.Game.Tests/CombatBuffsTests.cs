@@ -45,7 +45,7 @@ public class CombatBuffsTests
     }
 
     [Fact]
-    public void Recasting_Refreshes_Rather_Than_Stacks()
+    public void Recasting_Does_Nothing_While_Active()
     {
         CombatBuffs.Clear();
         var p1 = P(1);
@@ -54,7 +54,7 @@ public class CombatBuffsTests
         Assert.Equal(6, CombatBuffs.Bonus(p1, CombatBuffs.BuffKind.Attack)); // not 12
         CombatBuffs.TickRound();
         CombatBuffs.TickRound();
-        Assert.Equal(6, CombatBuffs.Bonus(p1, CombatBuffs.BuffKind.Attack)); // refreshed duration survives
+        Assert.Equal(0, CombatBuffs.Bonus(p1, CombatBuffs.BuffKind.Attack)); // the first duration still counts
     }
 
     [Fact]

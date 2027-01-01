@@ -70,6 +70,7 @@ public class InventoryTests : Component
             [_rainer.Id] = _rainer
         };
 
+        OnQuery<TriggerActionEvent, bool>(_ => true); // No script objects to anything being moved
         var exchange = new EventExchange(new LogExchange());
         _im = new InventoryManager(x => inventories[x], GetItem);
         var wm = new GameWindow(1920, 1080, 360, 240);
@@ -243,26 +244,28 @@ public class InventoryTests : Component
         // depletes before the equipped one, and backpack slots drain in index order.
         _tom.Slots[0].Set(_arrow.Id, 2);
         _tom.Slots[1].Set(_arrow.Id, 2);
+        _tom.LeftHand.Set(_arrow.Id, 5);
         var member = new PartyMemberId(AssetType.PartyMember, (int)Base.PartyMember.Tom);
 
-        Raise(new ConsumeAmmoEvent(member, AmmunitionType.Arrow));
+        Raise(new ConsumeAmmoEvent(member, ItemSlotId.LeftHand));
         Assert.Equal(1, _tom.Slots[0].Amount); // first slot, one round
         Assert.Equal(2, _tom.Slots[1].Amount); // untouched
 
-        Raise(new ConsumeAmmoEvent(member, AmmunitionType.Arrow));
+        Raise(new ConsumeAmmoEvent(member, ItemSlotId.LeftHand));
         Assert.True(_tom.Slots[0].Item.IsNone); // emptied
         Assert.Equal(2, _tom.Slots[1].Amount);  // still untouched until slot 0 is dry
 
-        Raise(new ConsumeAmmoEvent(member, AmmunitionType.Arrow));
+        Raise(new ConsumeAmmoEvent(member, ItemSlotId.LeftHand));
         Assert.Equal(1, _tom.Slots[1].Amount); // now the next slot starts draining
+        Assert.Equal(5, _tom.LeftHand.Amount); // the ones in the hand are taken last
     }
 
     [Fact]
-    public void ConsumeAmmo_WrongType_DoesNothing()
+    public void ConsumeAmmo_EmptyHand_DoesNothing()
     {
         _tom.Slots[0].Set(_arrow.Id, 3);
         var member = new PartyMemberId(AssetType.PartyMember, (int)Base.PartyMember.Tom);
-        Raise(new ConsumeAmmoEvent(member, AmmunitionType.Bolt)); // no bolts in pack
+        Raise(new ConsumeAmmoEvent(member, ItemSlotId.LeftHand)); // nothing is held
         Assert.Equal(3, _tom.Slots[0].Amount);
     }
 

@@ -1,5 +1,6 @@
 ﻿using UAlbion.Game.Text;
 using System;
+using System.Linq;
 using UAlbion.Api.Eventing;
 using UAlbion.Config;
 using UAlbion.Formats;
@@ -445,36 +446,19 @@ public class SheetApplier : Component
         return baseXp * classMul;
     }
 
-    static void ApplyPerLevelGains(CharacterSheet sheet)
+    void ApplyPerLevelGains(CharacterSheet sheet)
     {
-        // LifePointsPerLevel / SpellPointsPerLevel / TrainingPointsPerLevel are encoded
-        // in the sheet binary at fixed offsets — see CharacterSheet.cs:105-107. Read them
-        // and apply to current and max. These ARE engine-encoded so trustworthy.
-        // Null guards: non-caster members have no SpellPoints attribute, and malformed
-        // sheets can lack LifePoints — a level-up must never crash the round resolution.
-        var hpGain = sheet.LifePointsPerLevel;
-        if (hpGain > 0 && sheet.Combat?.LifePoints != null)
-        {
-            sheet.Combat.LifePoints.ApplyToMax(NumericOperation.AddAmount, hpGain);
-            sheet.Combat.LifePoints.Apply(NumericOperation.AddAmount, hpGain);
-        }
+        // The highest values are calculated anew from the level, whatever they were before. The current ones stay the same,
+        // so nobody is healed by it (MAIN.EXE 0x37d45, 0x3699a and 0x36c78).
+        if (sheet.LifePointsPerLevel > 0 && sheet.Combat?.LifePoints != null)
+            sheet.Combat.LifePoints.Max = (ushort)Math.Min(short.MaxValue, sheet.Level * sheet.LifePointsPerLevel);
 
-        // MaxSP per level = INT/30 + SpellPointsPerLevel (RE ApplyLevelUp: MaxSP =
-        // level·(EffStat(INT)/30 + w[0xE6]); additive-per-level here is equivalent). The
-        // INT/30 term was previously omitted. CASTERS ONLY — the original gates on
-        // `if (IsSpellcaster)` = spell-class byte (sheet+4) != 0 (docs/re/RE_COMBAT.md:1926, 1390).
-        // A non-null SpellPoints attribute is NOT that gate (every sheet allocates one):
-        // without the SpellClasses check the INT/30 term gave Tom the Pilot (INT 50, no
-        // magic) +1 SP per level-up.
+        // Only for people with magic. The things they wear count for the intelligence.
         if (sheet.Magic?.SpellPoints != null && sheet.Magic.SpellClasses != 0)
         {
-            int intBonus = (sheet.Attributes?.Intelligence?.Current ?? 0) / 30;
-            int spGain = sheet.SpellPointsPerLevel + intBonus;
-            if (spGain > 0)
-            {
-                sheet.Magic.SpellPoints.ApplyToMax(NumericOperation.AddAmount, (ushort)spGain);
-                sheet.Magic.SpellPoints.Apply(NumericOperation.AddAmount, (ushort)spGain);
-            }
+            var member = TryResolve<IParty>()?.StatusBarOrder.FirstOrDefault(x => x.Id.ToSheet() == sheet.Id);
+            int intelligence = (member?.Effective?.Attributes ?? sheet.Attributes)?.Intelligence?.Current ?? 0;
+            sheet.Magic.SpellPoints.Max = (ushort)Math.Min(short.MaxValue, sheet.Level * (intelligence / 30 + sheet.SpellPointsPerLevel));
         }
 
         // Action points (strikes/round) are recomputed from the level on every level-up:

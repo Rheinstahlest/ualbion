@@ -52,7 +52,8 @@ public sealed class DamageSpellEffect : ISpellEffect
         int margin;
         if (Gated)
         {
-            margin = SpellSuccessGate.Margin(context, context.Target);
+            // The frost doesn't reach the creatures that can't be killed at once either (MAIN.EXE 0x9c292, 0x9c9bf, 0x9d146)
+            margin = SpellSuccessGate.Margin(context, context.Target, exclMask: FreezeBase > 0 ? SpellSuccessGate.GazeImmuneMask : 0);
             if (margin <= 0)
                 return SpellCastOutcome.Resisted;
         }

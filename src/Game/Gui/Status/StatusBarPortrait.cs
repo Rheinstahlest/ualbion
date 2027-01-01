@@ -115,7 +115,7 @@ public class StatusBarPortrait : UiElement
                 ContextMenuGroup.Actions)
         };
 
-        if (member.Apparent.Magic.SpellStrengths.Any())
+        if (member.Apparent.Magic.SpellStrengths.Count > 0)
         {
             options.Add(new ContextMenuOption(
                 S(Base.SystemText.PartyPopup_UseMagic),

@@ -1013,42 +1013,14 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
     void OnConsumeAmmo(ConsumeAmmoEvent e)
     {
-        // One round per ranged strike (fcn.0004f3e2/fcn.0004f4da): the backpack stack
-        // depletes first (in the original it refills the equipped ammo slot), then the
-        // equipped stack itself.
         var invId = new InventoryId(InventoryType.Player, (ushort)e.MemberId.Id);
         var inv = _getInventory(invId);
-        if (inv == null)
+        var equipped = inv?.GetSlot(e.SlotId);
+        if (equipped == null || equipped.Item.Type != AssetType.Item)
             return;
 
-        ItemSlot equipped = null;
-        // Backpack slots first
-        for (int i = 0; i < (int)ItemSlotId.NormalSlotCount; i++)
-        {
-            var slot = inv.Slots[i];
-            if (IsMatchingAmmo(slot, e.AmmoType))
-            {
-                DecrementAmmo(slot, invId, e.MemberId);
-                return;
-            }
-        }
-
-        foreach (var slot in inv.EnumerateBodyParts())
-            if (equipped == null && IsMatchingAmmo(slot, e.AmmoType))
-                equipped = slot;
-
-        if (equipped != null)
-            DecrementAmmo(equipped, invId, e.MemberId);
-    }
-
-    bool IsMatchingAmmo(ItemSlot slot, AmmunitionType ammoType)
-    {
-        if (slot == null || slot.Item.Type != AssetType.Item || slot.Amount == 0)
-            return false;
-        if ((slot.Flags & ItemSlotFlags.Broken) != 0)
-            return false;
-        var item = _getItem(slot.Item);
-        return item != null && item.TypeId == ItemType.Ammo && item.AmmoType == ammoType;
+        var stack = inv.BackpackSlots.FirstOrDefault(x => x.Item == equipped.Item) ?? equipped;
+        DecrementAmmo(stack, invId, e.MemberId);
     }
 
     void DecrementAmmo(ItemSlot slot, InventoryId invId, PartyMemberId member)
@@ -1062,21 +1034,15 @@ public class InventoryManager : GameServiceComponent<IInventoryManager>, IInvent
 
     void OnBreakSlot(BreakInventorySlotEvent e)
     {
-        // Combat equipment wear (MAIN.EXE fcn.0004f920): flag the slot broken (the item
-        // id never changes — RE batch 4 confirmed there is NO morph) and show the
-        // "X is broken!" message. The original moves the broken item to the post-combat
-        // loot list and empties the slot; we keep it equipped with the Broken flag — a
-        // deliberate equivalent-outcome deviation. RepairItem clears the flag.
+        // Combat equipment wear (MAIN.EXE 0x4f920): the thing leaves the body, so it doesn't protect or help any more. After
+        // the fight it lies with the booty, marked as broken, see Battle.RollEquipmentBreak
         var invId = new InventoryId(InventoryType.Player, (ushort)e.MemberId.Id);
         var inv = _getInventory(invId);
         var slot = inv?.GetSlot(e.SlotId);
         if (slot == null || slot.Item.Type != AssetType.Item || (slot.Flags & ItemSlotFlags.Broken) != 0)
             return;
 
-        slot.Flags |= ItemSlotFlags.Broken;
-        var item = _getItem(slot.Item);
-        var tf = Resolve<ITextFormatter>();
-        Raise(new DescriptionTextEvent(tf.Format(Base.SystemText.CombatMsg_XIsBroken, item)));
+        slot.Clear();
         Raise(new InventoryChangedEvent(invId));
     }
 

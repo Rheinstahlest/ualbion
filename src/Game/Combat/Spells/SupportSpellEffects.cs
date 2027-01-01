@@ -87,7 +87,11 @@ public sealed class StealLifeEffect : ISpellEffect
         if (maxLp <= 0)
             return SpellCastOutcome.Failed;
 
-        int pct = Math.Max(1, context.MasteryMultiplier * _k / 100);
+        int margin = SpellSuccessGate.Margin(context, context.Target); // It can be deflected (MAIN.EXE 0xa7894, 0xa81c4)
+        if (margin <= 0)
+            return SpellCastOutcome.Resisted;
+
+        int pct = Math.Max(1, margin * _k / 100);
         int amount = Math.Max(1, maxLp * pct / 100);
         context.ApplyDamage(context.Target, amount);
         context.ApplyHeal(context.Caster, amount);
@@ -119,7 +123,11 @@ public sealed class StealMagicEffect : ISpellEffect
 
         int maxSp = context.Target?.Effective?.Magic?.SpellPoints?.Max ?? 0;
         int currentSp = context.Target?.Effective?.Magic?.SpellPoints?.Current ?? 0;
-        int pct = Math.Max(1, context.MasteryMultiplier * _k / 100);
+        int margin = SpellSuccessGate.Margin(context, context.Target); // It can be deflected (MAIN.EXE 0xa7894, 0xa81c4)
+        if (margin <= 0)
+            return SpellCastOutcome.Resisted;
+
+        int pct = Math.Max(1, margin * _k / 100);
         int amount = Math.Max(1, maxSp * pct / 100);
         // SPL-01: the caster gains only what the target actually had — clamp to current SP
         // (the original applies a branchless min(amount, currentSP), fcn @ 0xa80e3). Without

@@ -186,7 +186,7 @@ public class CameraMotion2D : Component
         else
         {
             var party = Resolve<IParty>();
-            if (map == null || party == null || !party.StatusBarOrder.Any())
+            if (map == null || party == null || party.StatusBarOrder.Count == 0)
                 return;
 
             var leader = party.Leader;
