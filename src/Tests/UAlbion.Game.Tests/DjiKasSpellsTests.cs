@@ -39,9 +39,9 @@ public class DjiKasSpellsTests
     [InlineData(nameof(Base.Spell.FrostSplinter),    typeof(DamageSpellEffect))]
     [InlineData(nameof(Base.Spell.FrostCrystal),     typeof(DamageSpellEffect))]
     [InlineData(nameof(Base.Spell.FrostAvalanche),   typeof(DamageSpellEffect))]
-    [InlineData(nameof(Base.Spell.BlindingSpark),    typeof(InflictStatusEffect))] // Blind-only, no damage (RE'd)
-    [InlineData(nameof(Base.Spell.BlindingRay),      typeof(InflictStatusEffect))]
-    [InlineData(nameof(Base.Spell.BlindingStorm),    typeof(InflictStatusEffect))]
+    [InlineData(nameof(Base.Spell.BlindingSpark),    typeof(BlindingSpellEffect))] // Blind-only, no damage (RE'd)
+    [InlineData(nameof(Base.Spell.BlindingRay),      typeof(BlindingSpellEffect))]
+    [InlineData(nameof(Base.Spell.BlindingStorm),    typeof(BlindingSpellEffect))]
     [InlineData(nameof(Base.Spell.SleepSpores),      typeof(InflictStatusEffect))]
     [InlineData(nameof(Base.Spell.ThornSnare),       typeof(InflictStatusEffect))]
     public void RegisterAll_Wires_Each_Spell_To_Expected_Handler(string spellName, System.Type expected)

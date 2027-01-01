@@ -5,19 +5,18 @@ using UAlbion.Formats.Ids;
 namespace UAlbion.Game.Events;
 
 /// <summary>
-/// Consumes one round of matching ammunition for a ranged strike (MAIN.EXE
-/// fcn.0004f3e2/fcn.0004f4da: the backpack stack depletes first — it refills the
-/// equipped slot in the original — then the equipped stack itself).
+/// Uses up one piece of what somebody holds in this slot: ammunition, or a weapon that is thrown. The same things in the
+/// backpack are taken first (MAIN.EXE 0x4f4da).
 /// </summary>
 [Event("consume_ammo")]
 public class ConsumeAmmoEvent : GameEvent
 {
-    public ConsumeAmmoEvent(PartyMemberId memberId, AmmunitionType ammoType)
+    public ConsumeAmmoEvent(PartyMemberId memberId, ItemSlotId slotId)
     {
         MemberId = memberId;
-        AmmoType = ammoType;
+        SlotId = slotId;
     }
 
     [EventPart("member")] public PartyMemberId MemberId { get; }
-    [EventPart("ammoType")] public AmmunitionType AmmoType { get; }
+    [EventPart("slot")] public ItemSlotId SlotId { get; }
 }

@@ -120,6 +120,8 @@ public static class ExtrasOptions
             ("Magic leaves the loot", V.Game.Bugfixes.MagicKeepsLoot),
             ("Weight of cup, ladle", V.Game.Bugfixes.CupAndLadle),
             ("Khamulon portcullis", V.Game.Bugfixes.Portcullis),
+            ("Monsters keep weapons", V.Game.Bugfixes.MonsterWeapons),
+            ("Inns heal", V.Game.Bugfixes.InnsHeal),
         ], [], false, true),
     ];
 

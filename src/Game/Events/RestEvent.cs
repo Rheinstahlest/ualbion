@@ -6,6 +6,13 @@ namespace UAlbion.Game.Events;
 public class RestEvent : GameEvent
 {
     [EventConstructor]
-    public RestEvent(int hours = 0) => Hours = hours;
+    public RestEvent(int hours = 0, int percentage = 0)
+    {
+        Hours = hours;
+        Percentage = percentage;
+    }
+
+    /// <summary>In an inn: how much of the highest life and spell points everybody gets back, without eating anything. 0 = camping</summary>
+    [EventPart("percentage", true, 0)] public int Percentage { get; }
     [EventPart("hours", true, 0)] public int Hours { get; }
 }

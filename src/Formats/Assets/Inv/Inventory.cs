@@ -81,7 +81,7 @@ public class Inventory : IInventory
         if (s.IsCommenting())
             s.Begin(invId.ToString());
 
-        if (type == InventoryType.Player)
+        if (type is InventoryType.Player or InventoryType.Monster) // Monsters wear weapons and armour too (MAIN.EXE 0x37455 and 0x37520)
         {
             S(nameof(inv.Neck), inv.Neck, ItemSlotId.Neck);
             S(nameof(inv.Head), inv.Head, ItemSlotId.Head);

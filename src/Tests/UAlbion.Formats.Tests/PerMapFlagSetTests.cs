@@ -67,9 +67,9 @@ public class PerMapFlagSetTests
     public void PackTest()
     {
         var set = new FlagSet(400, 2);
-        set.SetFlag(new MapId(0), 0, true);
-        set.SetFlag(new MapId(4), 1, true);
-        set.SetFlag(new MapId(11), 1, true);
+        set.SetFlag(new MapId(1), 0, true);
+        set.SetFlag(new MapId(5), 1, true);
+        set.SetFlag(new MapId(12), 1, true);
         var packed = set.GetPacked();
         Assert.Equal(100, packed.Length);
         Assert.Equal(1, packed[0]);
@@ -118,10 +118,10 @@ public class PerMapFlagSetTests
     0050: 0000 0000 0000 0000-0000 0000 0000 0000 ................
     0060: 0000 0000                               ....
 // 
-// Map.0 (0): 0 
-// Map.4 (4): 1 
-// Map.11 (11): 1 
-// Map.KounosCave5 (256): 0 ", loadNotes);
+// Map.Unk1 (1): 0 
+// Map.5 (5): 1 
+// Map.12 (12): 1 
+// Map.257 (257): 0 ", loadNotes);
 
         var (repacked, saveNotes) = TestCommon.Asset.Save(s => set.Serdes("TestSet", s));
         Assert.True(packed.AsSpan().SequenceEqual(repacked.Span));
@@ -135,9 +135,9 @@ public class PerMapFlagSetTests
     0050: 0000 0000 0000 0000-0000 0000 0000 0000 ................
     0060: 0000 0000                               ....
 // 
-// Map.0 (0): 0 
-// Map.4 (4): 1 
-// Map.11 (11): 1 
-// Map.KounosCave5 (256): 0 ", saveNotes);
+// Map.Unk1 (1): 0 
+// Map.5 (5): 1 
+// Map.12 (12): 1 
+// Map.257 (257): 0 ", saveNotes);
     }
 }

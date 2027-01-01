@@ -118,6 +118,8 @@ public class GameVars
         public BoolVar MagicKeepsLoot { get; } = new(Library, "Game.Bugfixes.MagicKeepsLoot", true); // Monsters killed by Fungification, Goddess' Wrath etc. leave their things
         public BoolVar CupAndLadle   { get; } = new(Library, "Game.Bugfixes.CupAndLadle", true); // Price and weight are not mixed up
         public BoolVar Portcullis    { get; } = new(Library, "Game.Bugfixes.Portcullis", true); // Khamulon: an opened portcullis is open and not a wall
+        public BoolVar MonsterWeapons { get; } = new(Library, "Game.Bugfixes.MonsterWeapons", true); // The second weapon of a monster got lost
+        public BoolVar InnsHeal { get; } = new(Library, "Game.Bugfixes.InnsHeal", true); // All inns have a recovery of 0 or 1 percent, camping has 50
     }
 
     public UiVars Ui { get; } = new();

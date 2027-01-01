@@ -39,6 +39,8 @@ public static class CombatBuffs
         /// turns until the duration expires. Battle's turn gate checks IsFrozen.
         /// </summary>
         Freeze,
+        /// <summary>Blinding spells (the original's kind 2, base 10): only for some rounds</summary>
+        Blind,
     }
 
     sealed class Buff
@@ -72,18 +74,9 @@ public static class CombatBuffs
             Active[target] = list;
         }
 
-        // Re-casting refreshes rather than stacks — matches the binary on/off model the
-        // original engine uses for conditions.
-        var existing = list.Find(b => b.Kind == kind);
-        if (existing != null)
-        {
-            existing.Amount = amount;
-            existing.RoundsLeft = rounds;
-        }
-        else
-        {
+        // Nothing happens if it is still in effect (MAIN.EXE 0x4b92b)
+        if (!list.Exists(x => x.Kind == kind))
             list.Add(new Buff { Kind = kind, Amount = amount, RoundsLeft = rounds });
-        }
     }
 
     public static int Bonus(ICombatParticipant target, BuffKind kind)
@@ -99,6 +92,9 @@ public static class CombatBuffs
 
     public static bool IsFrozen(ICombatParticipant target)
         => Active.TryGetValue(target, out var list) && list.Exists(b => b.Kind == BuffKind.Freeze);
+
+    public static bool IsBlind(ICombatParticipant target)
+        => Active.TryGetValue(target, out var list) && list.Exists(b => b.Kind == BuffKind.Blind);
 
     /// <summary>Decrement all buff durations; called by Battle at the end of each round.</summary>
     public static void TickRound()

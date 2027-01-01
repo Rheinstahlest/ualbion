@@ -21,10 +21,11 @@ public static class CombatFormulas
     /// <param name="livingParty">active party members.</param>
     /// <param name="lp">the monster's current LP.</param>
     /// <param name="maxLp">the monster's max LP.</param>
-    /// <param name="row">the monster's grid row (0 = front).</param>
+    /// <param name="row">the monster's grid row (0 = back).</param>
+    /// <param name="sp">the monster's current spell points.</param>
     public static bool MoraleBroken(
         int classBits, int strategy, int livingMonsters, int totalMonsters,
-        int livingParty, int lp, int maxLp, int row, int morale)
+        int livingParty, int lp, int maxLp, int row, int morale, int sp = 0)
     {
         if ((classBits & 0x80) != 0)
             return false;
@@ -41,6 +42,8 @@ public static class CombatFormulas
                 bool fight = livingMonsters >= livingParty && lp * 100 / maxLp >= (row + 1) * 25;
                 return !fight;
             }
+            case 8 when sp > 0: // Magicians stay in the first two rows as long as they can cast, and don't flee (0x516b2)
+                return row >= 2;
             default:
             {
                 int deadPct = 100 - livingMonsters * 100 / totalMonsters;

@@ -295,14 +295,15 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             if (Context is EventContext context)
                 context.LastEventResult = true;
 
+            // Raise doesn't call our own handler, so nobody was ever hurt by a trap
             var target = new TargetId(AssetType.PartyMember, member.Id.Id);
             if (e.Unk1 < 12)
-                Raise(new ChangeStatusEvent(target, (PlayerCondition)e.Unk1, NumericOperation.SetToMaximum));
+                OnDataChange(new ChangeStatusEvent(target, (PlayerCondition)e.Unk1, NumericOperation.SetToMaximum));
             if (e.Unk6 > 0)
             {
                 int dmg = UAlbion.Game.Combat.DamageCalculator.VaryDamage(e.Unk6, rng.Generate(51));
                 if (dmg > 0)
-                    Raise(new DataChangeEvent(target, ChangeProperty.Health, NumericOperation.SubtractAmount, (ushort)Math.Min(ushort.MaxValue, dmg)));
+                    OnDataChange(new DataChangeEvent(target, ChangeProperty.Health, NumericOperation.SubtractAmount, (ushort)Math.Min(ushort.MaxValue, dmg)));
             }
         }
     }
@@ -943,12 +944,13 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         // live in the map-menu popup builder (0x2204e), not the executor — map RestMode
         // (mapFlags & 0xC), active hostile monsters ("too dangerous", 601) and the
         // 3-hour fatigue check ("nobody is tired", 603) only apply to the map-menu rest
-        // (hours == 0). Explicit-hour rests (inn SleepInRoom, scripts) run the executor
+        // (hours == 0). Inns and explicit hours (scripts) run the executor
         // directly like the original's 0x68b05.
         var restMode = TryResolve<IMapManager>()?.Current?.MapData?.RestMode
                        ?? UAlbion.Formats.Assets.Maps.RestMode.RestEightHours;
         bool explicitHours = e.Hours > 0;
-        if (!explicitHours)
+        bool isInn = e.Percentage > 0;
+        if (!explicitHours && !isInn)
         {
             if (restMode is UAlbion.Formats.Assets.Maps.RestMode.Wait
                          or UAlbion.Formats.Assets.Maps.RestMode.NoResting)
@@ -991,6 +993,11 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             }
         }
 
+        // The food of everybody counts (MAIN.EXE 0x38b1f), so nobody has to carry his own
+        int rations = _party.StatusBarOrder.Sum(x => GetSheet(x.Id.ToSheet())?.Inventory?.Rations?.Amount ?? 0);
+        int eaten = 0;
+        int percentage = isInn ? e.Percentage : 50;
+
         // Recovery is applied BEFORE the clock advance (RE 5C: the executor heals first,
         // then fcn.000439b3 ticks the hours — poison etc drain from the healed totals).
         // NOTE: handler methods are called directly rather than Raise() — the exchange
@@ -1006,21 +1013,25 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             // restored Stamina/MagicTalent values, like the original.
             OnDataChange(new ChangeStatusEvent(target, PlayerCondition.Exhausted, NumericOperation.SetToMinimum));
 
-            // 2 rations per member; a member with no food doesn't recover.
-            if (sheet.Inventory?.Rations == null || sheet.Inventory.Rations.Amount < 2)
+            // 2 rations per member; whoever gets nothing doesn't recover. In an inn it's part of the price.
+            if (!isInn)
             {
-                Raise(new DescriptionTextEvent(tf.Format(Base.SystemText.Rest_XCannotRecuperateHeHasNoFoodLeft, sheet.GetName(ReadVar(V.User.Gameplay.Language)))));
-                continue;
+                if (rations - eaten < 2)
+                {
+                    Raise(new DescriptionTextEvent(tf.Format(Base.SystemText.Rest_XCannotRecuperateHeHasNoFoodLeft, sheet.GetName(ReadVar(V.User.Gameplay.Language)))));
+                    continue;
+                }
+
+                eaten += 2;
             }
-            OnDataChange(new DataChangeEvent(target, ChangeProperty.Food, NumericOperation.SubtractAmount, 2));
 
             // RestoreSlot fcn.00068d2f (pct=50): LP += max(1, MaxLP*pct/100) + Stamina/15;
             // the SP line only runs `if spellcaster` (spell-class byte != 0) — same gate as
             // level-up SP (docs/re/RE_COMBAT.md:1978). Clamping makes the gate invisible for MaxSP=0
             // members, but keep it byte-exact.
-            int lpGain = Math.Max(1, (sheet.Combat?.LifePoints?.Max ?? 0) / 2) + (sheet.Attributes?.Stamina?.Current ?? 0) / 15;
+            int lpGain = Math.Max(1, (sheet.Combat?.LifePoints?.Max ?? 0) * percentage / 100) + (sheet.Attributes?.Stamina?.Current ?? 0) / 15;
             int spGain = sheet.Magic?.SpellClasses != 0 && sheet.Magic?.SpellPoints != null
-                ? Math.Max(1, sheet.Magic.SpellPoints.Max / 2) + (sheet.Attributes?.MagicTalent?.Current ?? 0) / 15
+                ? Math.Max(1, sheet.Magic.SpellPoints.Max * percentage / 100) + (sheet.Attributes?.MagicTalent?.Current ?? 0) / 15
                 : 0;
 
             if (lpGain > 0)
@@ -1028,6 +1039,8 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             if (spGain > 0)
                 OnDataChange(new DataChangeEvent(target, ChangeProperty.Mana, NumericOperation.AddAmount, (ushort)Math.Min(ushort.MaxValue, spGain)));
         }
+
+        TakeRations(eaten);
 
         // STATE-01: zero the fatigue counter BEFORE advancing the clock. AdvanceTimeInHours
         // raises HourElapsedEvent per hour, and StatusConditionTicker reads HoursSinceResting;
@@ -1061,6 +1074,25 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         }
 
         Info($"The party rests for {hours} hours.");
+    }
+
+    /// <summary>Everybody gives the same if possible, the others stand in for whoever has less (MAIN.EXE 0x38d39)</summary>
+    void TakeRations(int amount)
+    {
+        while (amount > 0)
+        {
+            var owners = _party.StatusBarOrder.Where(x => GetSheet(x.Id.ToSheet())?.Inventory?.Rations?.Amount > 0).ToList();
+            if (owners.Count == 0)
+                return;
+
+            for (int i = 0; i < owners.Count && amount > 0; i++)
+            {
+                int left = owners.Count - i;
+                int share = Math.Min((amount + left - 1) / left, GetSheet(owners[i].Id.ToSheet()).Inventory.Rations.Amount);
+                OnDataChange(new DataChangeEvent(owners[i].Id, ChangeProperty.Food, NumericOperation.SubtractAmount, (ushort)share));
+                amount -= share;
+            }
+        }
     }
 
     // First chain in an event set headed by the given action type (block 0, no argument).
