@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Text;
 using UAlbion.Api.Eventing;
 using UAlbion.Api.Visual;
 using UAlbion.Core.Events;
+using UAlbion.Core.Visual;
 using Veldrid;
 using VeldridGen.Interfaces;
 using static System.FormattableString;
@@ -35,8 +36,8 @@ public sealed class TextureSource : ServiceComponent<ITextureSource>, ITextureSo
 
     static readonly ITexture DefaultTexture = BuildDefault();
     static readonly ITexture DefaultArrayTexture = BuildDefaultArray();
-    readonly TextureCache<Texture2DHolder> _simple = new(x => new Texture2DHolder(x.Name), CreateTexture, DefaultTexture);
-    readonly TextureCache<Texture2DArrayHolder> _array = new(x => new Texture2DArrayHolder(x.Name), CreateTexture, DefaultArrayTexture);
+    readonly TextureCache<Texture2DHolder> _simple;
+    readonly TextureCache<Texture2DArrayHolder> _array;
     readonly ITexture _dummySimple = new SimpleTexture<byte>(null, "Dummy Texture", 1, 1, [0]);
     readonly ITexture _dummyArray = new ArrayTexture<byte>(null, "Dummy ArrayTexture", 1, 1, 2, [0, 0]);
     float _lastCleanup;
@@ -44,6 +45,8 @@ public sealed class TextureSource : ServiceComponent<ITextureSource>, ITextureSo
 
     public TextureSource()
     {
+        _simple = new TextureCache<Texture2DHolder>(x => new Texture2DHolder(x.Name), CreateTexture, DefaultTexture);
+        _array = new TextureCache<Texture2DArrayHolder>(x => new Texture2DArrayHolder(x.Name), CreateTexture, DefaultArrayTexture);
         AttachChild(_simple);
         AttachChild(_array);
         On<EngineUpdateEvent>(OnUpdate);
@@ -86,8 +89,9 @@ public sealed class TextureSource : ServiceComponent<ITextureSource>, ITextureSo
         _array.Dispose();
     }
 
-    static Texture CreateTexture(GraphicsDevice device, ITexture texture)
+    Texture CreateTexture(GraphicsDevice device, ITexture texture)
     {
+        texture = TryResolve<ITextureRefiner>()?.Refine(texture) ?? texture; // Option
         var deviceTexture = texture switch
         { // Note: No automatic mip-mapping for 8-bit, blending/interpolation in palette-based images typically results in nonsense.
             // TODO: Custom mip-mapping using nearest matches in the palette

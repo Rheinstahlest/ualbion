@@ -2,6 +2,7 @@
 using System.Globalization;
 using UAlbion.Formats.Assets;
 using UAlbion.Formats.Ids;
+using UAlbion.Game.Events.Inventory;
 using UAlbion.Game.Gui.Controls;
 using UAlbion.Game.Gui.Text;
 
@@ -28,25 +29,32 @@ public class ItemQuantityDialog : ModalDialog
     public ItemQuantityDialog(int depth, StringId stringId, SpriteId id, int subId, int max, bool useTenths)
         : base(DialogPositioning.Center, depth)
     {
-        IUiElement itemPic = new UiSpriteElement(id) { SubId = subId }; 
-        var topStack = new HorizontalStacker(
-            new NonGreedy(new GroupingFrame(itemPic)),
-            new Spacing(2,0),
-            new GroupingFrame(new FixedSize(151, 30, new UiTextBuilder(stringId)))
-        );
+        On<InventoryCloseEvent>(_ => // Escape in the inventory
+        {
+            _quantity = 0;
+            Close();
+        });
+
+        IUiElement prompt = new GroupingFrame(new FixedSize(id.IsNone ? 169 : 151, 29, new UiTextBuilder(stringId)));
+        var topStack = id.IsNone // e.g. "How many rations do you want to buy?"
+            ? prompt
+            : new HorizontalStacker(
+                new NonGreedy(new GroupingFrame(new UiSpriteElement(id) { SubId = subId })),
+                new Spacing(2, 0),
+                prompt);
 
         Func<int, string> formatFunc = useTenths ? FormatTenths : FormatUnits;
 
         var stack = new VerticalStacker(
             topStack,
             new Spacing(0, 5),
-            new FixedSize(106, 14, new Slider(() => _quantity, x => _quantity = x, 0, max, formatFunc)),
-            new Spacing(0, 4),
-            new FixedSize(52, 13,
+            new FixedSize(110, 15, new Slider(() => _quantity, x => _quantity = x, 0, max, formatFunc)),
+            new Spacing(0, 3),
+            new FixedSize(56, 13,
                 new Button(Base.SystemText.MsgBox_OK) { DoubleFrame = true }.OnClick(Close))
         );
 
-        AttachChild(new DialogFrame(new Padding(stack, 6))
+        AttachChild(new DialogFrame(new Padding(stack, 5, 6, 5, 6))
         {
             Background = DialogFrameBackgroundStyle.MainMenuPattern
         });

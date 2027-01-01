@@ -34,6 +34,8 @@ public class ConversationOptionsWindow : ModalDialog
         });
     }
 
+    protected override bool BlocksStatusBar => false;
+
     public AlbionTask<T> GetOption<T>(
         (IText text, BlockId? block, T result)[] options,
         (IText text, BlockId? block, T result)[] standardOptions)

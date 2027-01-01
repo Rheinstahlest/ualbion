@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using SerdesNet;
 using UAlbion.Api.Eventing;
 using UAlbion.Config;
+using UAlbion.Formats.Assets;
 using UAlbion.Formats.Ids;
 
 namespace UAlbion.Formats.Assets.Maps;
@@ -20,7 +21,13 @@ public class MapNpc // 0xA = 10 bytes
     public AssetId Id { get; set; } // MonsterGroup, Npc etc
     public byte Sound { get; set; }
     public AssetId SpriteOrGroup { get; set; } // LargeNpcGfx, SmallNpcGfx etc but could also be an ObjectGroup for 3D
-    public bool IsUnused => Id == AssetId.None && SpriteOrGroup == AssetId.None;
+
+    /// <summary>
+    /// People with the number 0 don't exist, whatever else is stored for them (MAIN.EXE 0x3ee05, 0x3efc6, 0x3f208).
+    /// The maps contain some that were removed this way, but still have a picture and a place, e.g. in a wall.
+    /// </summary>
+    public bool IsUnused => Id.IsNone || Id.Id == 0;
+
 
     public NpcType Type
     {
@@ -40,6 +47,9 @@ public class MapNpc // 0xA = 10 bytes
         set => _raw = _raw & ~MapNpcFlags.MiscMaskV2 | (value & MapNpcFlags.MiscMaskV2);
     }
 
+    /// <summary>Whether the NPC sets off events of type "Npc" when it walks over them (MAIN.EXE 0x3ef06)</summary>
+    [JsonIgnore] public bool TriggersZones => (_raw & MapNpcFlags.MoveA2) != 0;
+
     public NpcMovement Movement
     {
         get => (NpcMovement)(
@@ -55,6 +65,34 @@ public class MapNpc // 0xA = 10 bytes
             | (((int)value & 8) != 0 ? MapNpcFlags.MoveB8 : 0);
     }
 
+    /// <summary>
+    /// Liest den Bewegungstyp anhand von v1Mode (true = V1-Map, false = V2-Map) aus.
+    /// </summary>
+    public NpcMovement GetMovement(bool v1Mode = false)
+    {
+        if (!v1Mode)
+            return Movement;
+
+        // Cast zu (int) erlaubt den Bitshift-Operator >> auf das Enum
+        return (NpcMovement)(((int)(_raw & MapNpcFlags.MoveMaskV1)) >> 2);
+    }
+
+    /// <summary>
+    /// Überladung für Aufrufe aus BaseMapData.cs und NpcMapping.cs, die MapFlags übergeben.
+    /// Wenn V2NpcData NICHT gesetzt ist, ist V1 aktiv (v1Mode = true).
+    /// </summary>
+    public NpcMovement GetMovement(MapFlags flags)
+        => GetMovement(v1Mode: (flags & MapFlags.V2NpcData) == 0);
+
+    public bool HasWaypoints(bool v1Mode = false)
+    {
+        var move = GetMovement(v1Mode);
+        return move is NpcMovement.Waypoints or NpcMovement.Waypoints2;
+    }
+
+    public bool HasWaypoints(MapFlags flags)
+        => HasWaypoints(v1Mode: (flags & MapFlags.V2NpcData) == 0);
+
     public TriggerTypes Triggers { get; set; }
     public NpcWaypoint[] Waypoints { get; set; }
     public ushort Chain { get; set; }
@@ -66,8 +104,6 @@ public class MapNpc // 0xA = 10 bytes
         get => Node?.Id ?? 0xffff;
         set => Node = value == 0xffff ? null : new DummyEventNode(value);
     }
-
-    public bool HasWaypoints(MapFlags mapFlags) => Movement is NpcMovement.Waypoints or NpcMovement.Waypoints2;
 
     public static MapNpc Serdes(SerdesName _, MapNpc existing, MapType mapType, AssetMapping mapping, ISerdes s)
     {
@@ -122,6 +158,11 @@ public class MapNpc // 0xA = 10 bytes
 
     public static AssetType AssetTypeForNpcType(NpcType type, bool simpleMessageFlag)
     {
+        // The flag only counts when somebody is spoken to (MAIN.EXE 0x221cf, only for the types 0 and 1). Monsters attack with
+        // their group whether it is set or not (MAIN.EXE 0x42264). 82 groups of monsters have it, e.g. Kontos in his shrine.
+        if (type == NpcType.Monster)
+            return AssetType.MonsterGroup;
+
         if (simpleMessageFlag)
             return AssetType.MapTextIndex;
 
@@ -132,8 +173,8 @@ public class MapNpc // 0xA = 10 bytes
             NpcType.Prop => AssetType.MonsterGroup,
             _ => AssetType.NpcSheet // NPCs
         };
-
     }
+
     public void LoadWaypoints(ISerdes s, bool useWaypoints)
     {
         ArgumentNullException.ThrowIfNull(s);

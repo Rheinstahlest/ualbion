@@ -50,7 +50,9 @@ public class FlagSet
     }
 
     public bool GetFlag(int i) => i >= 0 && i < Count && _set[i];
-    public bool GetFlag(MapId mapId, int i) => GetFlag(mapId.Id * BitsPerMap + i);
+
+    // The first bits belong to map 1 (MAIN.EXE 0x3cb8f, 0x3cbfc)
+    public bool GetFlag(MapId mapId, int i) => GetFlag((mapId.Id - 1) * BitsPerMap + i);
     public void SetFlag(MapId mapId, int i, bool value)
     {
         if (i < 0)
@@ -65,8 +67,8 @@ public class FlagSet
             return;
         }
 
-        int index = mapId.Id * BitsPerMap + i;
-        if (index >= Count) // STATE-06: == Count is one past the end
+        int index = (mapId.Id - 1) * BitsPerMap + i;
+        if (index < 0 || index >= Count) // STATE-06: == Count is one past the end
         {
             ApiUtil.Assert($"Tried to set bit {i} for map {mapId} (num {mapId.Id}), but there are only enough bits allocated for {Count/BitsPerMap} maps");
             return;
@@ -84,6 +86,13 @@ public class FlagSet
         }
 
         _set[i] = value;
+    }
+
+    /// <summary>Moves the flags of every map to the map before. Until 2026-12-24 the first bits of saved games belonged to map 0.</summary>
+    public void MoveToPreviousMap()
+    {
+        for (int i = 0; i < Count; i++)
+            _set[i] = i + BitsPerMap < Count && _set[i + BitsPerMap];
     }
 
     public byte[] GetPacked()
@@ -134,7 +143,7 @@ public class FlagSet
 
             if (BitsPerMap > 0)
             {
-                var map = i / BitsPerMap;
+                var map = i / BitsPerMap + 1;
                 var offset = i % BitsPerMap;
                 if (map != lastMap)
                 {

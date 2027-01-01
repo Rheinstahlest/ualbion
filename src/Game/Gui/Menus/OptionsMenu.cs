@@ -5,6 +5,7 @@ using UAlbion.Api.Settings;
 using UAlbion.Formats;
 using UAlbion.Game.Events;
 using UAlbion.Game.Gui.Controls;
+using UAlbion.Game.Text;
 
 namespace UAlbion.Game.Gui.Menus;
 
@@ -19,21 +20,31 @@ public class OptionsMenu : ModalDialog
     bool HasLanguageFiles(string language)
         => Assets.IsStringDefined(Base.SystemText.MainMenu_MainMenu, language);
 
+    /// <summary>The texts belong to the original game, so every player has to bring them</summary>
+    public static string MissingLanguage(string language, string name) =>
+        $"The files for {name} are missing, so the language stays as it is. They come with the original game " +
+        $"(for example from GOG) and belong into ALBION/CD/XLDLIBS/{language}.";
+
     public OptionsMenu() : base(DialogPositioning.Center) { }
 
     protected override void Subscribed()
     {
         var languageButtons = new List<IUiElement>();
-        void SetLanguage(string language) => Raise(new SetLanguageEvent(language));
+        void SetLanguage(string language, string name)
+        {
+            if (HasLanguageFiles(language))
+                Raise(new SetLanguageEvent(language));
+            else
+                Raise(new ShowMessageWindowEvent(new LiteralText(MissingLanguage(language, name))));
+        }
 
         var languages = new List<(string, string)>();
         var modApplier = Resolve<IModApplier>();
         foreach (var kvp in modApplier.Languages.OrderBy(x => x.Value.ShortName))
-            if (HasLanguageFiles(kvp.Key))
-                languages.Add((kvp.Key, kvp.Value.ShortName));
+            languages.Add((kvp.Key, kvp.Value.ShortName));
 
         foreach (var (language, shortName) in languages)
-            languageButtons.Add(new Button(shortName).OnClick(() => SetLanguage(language)));
+            languageButtons.Add(new Button(shortName).OnClick(() => SetLanguage(language, shortName)));
 
         var elements = new List<IUiElement>
         {
@@ -42,10 +53,10 @@ public class OptionsMenu : ModalDialog
             new HorizontalStacker(languageButtons),
             new Spacing(0,2),
             new Label(Base.SystemText.Options_MusicVolume),
-            new Slider(() => _musicVolume, x => _musicVolume = x, 0, 127),
+            new Slider(() => _musicVolume, x => { _musicVolume = x; Raise(new SetMusicVolumeEvent(x)); }, 0, 127),
             new Spacing(0,2),
             new Label(Base.SystemText.Options_FXVolume),
-            new Slider(() => _fxVolume, x => _fxVolume = x, 0, 127),
+            new Slider(() => _fxVolume, x => { _fxVolume = x; Raise(new SetFxVolumeEvent(x)); }, 0, 127),
             new Spacing(0,2),
             new Label(Base.SystemText.Options_CombatTextDelay),
             new Slider(() => _combatDelay, x => _combatDelay = x, 1, 50),

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Numerics;
 using UAlbion.Api;
 using UAlbion.Api.Eventing;
@@ -36,7 +36,7 @@ public class MapSprite : Sprite
         SpriteFlags flags,
         Func<IAssetId, ITexture> textureLoaderFunc = null,
         IBatchManager<SpriteKey, SpriteInfo> batchManager = null)
-        : base(id, layer, keyFlags, flags, textureLoaderFunc, batchManager)
+        : base(id, layer, keyFlags, flags | SpriteFlags.Figure, textureLoaderFunc, batchManager)
     {
         _tileSize = tileSize;
     }

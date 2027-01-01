@@ -22,7 +22,8 @@ public class PartyInventory : Component
     public PartyInventory(Func<InventoryId, Inventory> getInventory)
     {
         _getInventory = getInventory;
-        On<InventoryTakeAllEvent>(TakeAll);
+        On<InventoryTakeAllEvent>(e => TakeAll(new InventoryId(e.ChestId)));
+        On<TakeCombatLootEvent>(_ => TakeCombatLoot());
         On<ModifyGoldEvent>(e => ChangePartyItemAmount(AssetId.Gold, e.Operation, e.Amount));
         On<ModifyRationsEvent>(e => ChangePartyItemAmount(AssetId.Rations, e.Operation, e.Amount));
         // SCRIPT-01: honour the NumericOperation (Subtract must REMOVE, SetToMinimum clears) like
@@ -48,18 +49,24 @@ public class PartyInventory : Component
         });
     }
 
-    void TakeAll(InventoryTakeAllEvent e)
+    void TakeCombatLoot()
+    {
+        // The places are filled again when there is more than fits on the screen
+        while (TakeAll(new InventoryId(InventoryType.CombatLoot, 0))) { }
+    }
+
+    bool TakeAll(InventoryId id) // Returns true if anything was taken
     {
         var party = Resolve<IParty>();
         var inventoryManager = Resolve<IInventoryManager>();
-        var chest = _getInventory(new InventoryId(e.ChestId));
+        var chest = _getInventory(id);
         if (chest == null)
-            return;
+            return false;
 
         var changedMembers = new HashSet<PartyMemberId>();
         foreach (var slot in chest.EnumerateAll())
         {
-            if (slot.Item.IsNone) 
+            if (slot.Item.IsNone)
                 continue;
 
             foreach (var member in party.WalkOrder)
@@ -75,10 +82,15 @@ public class PartyInventory : Component
 
         foreach(var memberId in changedMembers)
             Raise(new InventoryChangedEvent(new InventoryId(memberId)));
-        Raise(new InventoryChangedEvent(new InventoryId(e.ChestId)));
+        Raise(new InventoryChangedEvent(id));
+        return changedMembers.Count > 0;
     }
 
-    static void SetLastResult(bool result) => ((EventContext)Context).LastEventResult = result;
+    static void SetLastResult(bool result)
+    {
+        if (Context is EventContext context)
+            context.LastEventResult = result;
+    }
 
     int GetTotalItemCount(ItemId itemId)
     {

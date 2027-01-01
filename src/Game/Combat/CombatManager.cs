@@ -24,7 +24,7 @@ public class CombatManager : GameComponent
      */
     public CombatManager()
     {
-        On<EncounterEvent>(e => BeginCombat(e.GroupId, e.BackgroundId));
+        OnAsync<EncounterEvent>(BeginCombat);
         OnAsync<EndCombatEvent>(OnCombatEnded);
         OnAsync<GameCompleteEvent>(_ => PlayEndgameAsync());
         // A load / new game / scenario warp mid-combat must tear the battle down — the old
@@ -45,8 +45,13 @@ public class CombatManager : GameComponent
         _currentBattle = null;
     }
 
-    void BeginCombat(MonsterGroupId groupId, SpriteId backgroundId)
+    // The events after an encounter are only run when the fight is over, and "result" tells them if it was won
+    // (MAIN.EXE 0x3aee5: outcome 1 = victory and 4 = surrender are a success, a defeat ends the event chain).
+    AlbionTask BeginCombat(EncounterEvent e)
     {
+        MonsterGroupId groupId = e.GroupId;
+        SpriteId backgroundId = e.BackgroundId;
+        var context = Context as EventContext;
         // Guard against empty/missing monster groups — e.g. a saved NPC slot typed MonsterGroup but
         // set to MonsterGroup.Empty (seen on Jirinaar save loads), or an encounter referencing a
         // group that doesn't load. Without this we'd push the combat scene, flash it, then instantly
@@ -54,7 +59,7 @@ public class CombatManager : GameComponent
         if (groupId.IsNone || Assets.LoadMonsterGroup(groupId) == null)
         {
             Warn($"Ignoring encounter with empty/missing monster group {groupId}");
-            return;
+            return AlbionTask.CompletedTask;
         }
 
         if (backgroundId.IsNone)
@@ -76,11 +81,8 @@ public class CombatManager : GameComponent
         // Combat music (docs/re/RE_COMBATAUDIO.md, fcn.0004ac00): entry stops music AND the ambient
         // bed, then plays the FIXED battle track Song 26 (CombatMusic2) — no terrain/background
         // selection exists in the original. Exit restores both via SetMapMusic (0x4ae1a).
-        var mapData = Resolve<IMapManager>().Current?.MapData;
-        var mapSong = mapData?.SongId ?? SongId.None;
-        var mapAmbient = mapData?.AmbientSongId ?? SongId.None;
         Raise(new AmbientEvent(SongId.None)); // stop the ambient bed
-        Raise(new SongEvent((SongId)Base.Song.CombatMusic2));
+        Raise(new PlayTrackEvent((SongId)Base.Song.CombatMusic2));
 
         var info = Assets.GetAssetInfo(backgroundId);
         if (info != null)
@@ -88,21 +90,35 @@ public class CombatManager : GameComponent
 
         var scene = Resolve<ISceneManager>().ActiveScene;
         var battle = new Battle(groupId, backgroundId);
+        var bars = new CombatBorder();
         scene.Add(battle);
+        scene.Add(bars);
         _currentBattle = battle;
 
         Raise(new DialogManager.CombatDialogEvent(battle));
 
+        var source = new AlbionTaskCore("CombatManager.BeginCombat");
         battle.Complete += () =>
         {
             scene.Remove(battle);
+            scene.Remove(bars);
+
+            // If a game was loaded during the fight then its map is already shown, and there is nothing to go back to
+            if (TryResolve<ISceneManager>()?.ActiveSceneId != SceneId.Combat)
+                return;
+
+            if (battle.Result == CombatResult.PartyKilled)
+                return; // The game is over. The map stays asleep and the rest of the events isn't run any more
+
             Raise(new PopSceneEvent());
             // Restore music + ambient like the original's SetMapMusic on combat exit.
-            if (!mapSong.IsNone)
-                Raise(new SongEvent(mapSong));
-            if (!mapAmbient.IsNone)
-                Raise(new AmbientEvent(mapAmbient));
+            Raise(new ResumeMapMusicEvent());
+
+            if (context != null && battle.Result is CombatResult.Victory or CombatResult.Surrender)
+                context.LastEventResult = true;
+            source.Complete();
         };
+        return source.UntypedTask;
     }
 
     // Drive the post-combat sequence on EndCombatEvent. PartyKilled → play the GameOver
@@ -113,23 +129,21 @@ public class CombatManager : GameComponent
     {
         if (e.Result == CombatResult.PartyKilled)
             return PartyWipedAsync();
-        // The final boss "asks for surrender" once the party is mostly downed (combat outcome 4,
-        // docs/re/RE_ASK_SURRENDER.md) — that IS the win. Drive the canonical endgame terminal. The boss
-        // map's continuation chain still runs (it pops back to the map), but the surrender outcome
-        // is the engine-side signal that the game is won, so we sequence the ending here. (B3.)
-        if (e.Result == CombatResult.Surrender)
-            return PlayEndgameAsync();
+        // Surrender (docs/re/RE_ASK_SURRENDER.md) only ends the fight. The events of the map go on with the ending,
+        // the script EndSequence1 contains the videos itself.
         return AlbionTask.CompletedTask;
     }
 
     async AlbionTask PartyWipedAsync()
     {
+        Raise(new GameOverEvent());
         // Game-over music (fcn.00035541 plays Song 43 with ambient + samples stopped).
         Raise(new AmbientEvent(SongId.None));
-        Raise(new SongEvent((SongId)Base.Song.HalfBrokenMidi)); // = the game-over track (Song 43)
+        Raise(new PlayTrackEvent((SongId)Base.Song.HalfBrokenMidi)); // = the game-over track (Song 43)
         // Animation x/y/unk are unused for full-screen videos like GameOver — pass 0s.
         await RaiseA(new PlayAnimationEvent(Base.Video.GameOver, 0, 0, 0, 0, 0, 0));
-        Raise(new PushSceneEvent(SceneId.MainMenu));
+        if (TryResolve<IGameState>() is { Loaded: false }) // Otherwise another game has been loaded during the video
+            Raise(new PushSceneEvent(SceneId.MainMenu));
     }
 
     // The end-of-game sequence: the four Endgame FLICs (Seed detonation / outro / credits) in

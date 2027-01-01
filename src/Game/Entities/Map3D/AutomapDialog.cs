@@ -4,13 +4,14 @@ using System.Numerics;
 using UAlbion.Api.Eventing;
 using UAlbion.Api.Visual;
 using UAlbion.Config;
+using UAlbion.Core.Events;
 using UAlbion.Core.Visual;
 using UAlbion.Formats;
 using UAlbion.Formats.Assets;
 using UAlbion.Formats.Assets.Maps;
 using UAlbion.Formats.Ids;
 using UAlbion.Game.Entities.Map2D;
-using UAlbion.Game.Gui;
+using UAlbion.Game.Events;
 using UAlbion.Game.State;
 
 namespace UAlbion.Game.Entities.Map3D;
@@ -18,12 +19,12 @@ namespace UAlbion.Game.Entities.Map3D;
 [Event("show_automap", "Toggle the 3D dungeon automap overlay")]
 public class ShowAutomapEvent : Event { }
 
-[Event("reveal_automap", "Reveal the entire automap for the current map (Map View spell)")]
+[Event("reveal_automap", "Show the automap with all monsters and people (Map View spell)")]
 public class RevealAutomapEvent : Event { }
 
 /// <summary>
-/// The 3D dungeon automap (Phase 5.3): a top-down overlay composed at runtime from the
-/// AutomapTiles graphics. Wall tiles use the map's AutomapGraphics table (wall index →
+/// The 3D dungeon automap: keeps track of the discovered tiles, opens the map (<see cref="AutomapView"/>)
+/// and draws the optional small map in the corner. Wall tiles use the map's AutomapGraphics table (wall index →
 /// automap tile graphic, the original's 1:1 mechanism from MAPDATA); discovered floor
 /// tiles draw as open space; the party position is marked. Tiles the party hasn't been
 /// near remain blank — discovery is tracked by <see cref="MarkDiscovered"/> (called from
@@ -39,8 +40,7 @@ public class AutomapDialog : GameComponent
     readonly LogicalMap3D _map;
     readonly MapData3D _mapData;
     readonly Automap _discovered;
-    readonly List<IUiElement> _markerLabels = [];
-    Sprite _sprite;
+    AutomapView _view;
     SimpleTexture<byte> _texture;
     bool _visible;
 
@@ -50,13 +50,11 @@ public class AutomapDialog : GameComponent
         _mapData = mapData ?? throw new ArgumentNullException(nameof(mapData));
         _discovered = new Automap(_map.Width, _map.Height);
         On<ShowAutomapEvent>(_ => Toggle());
-        On<RevealAutomapEvent>(_ =>
+        On<EngineUpdateEvent>(e => UpdatePartyMarker(e.DeltaSeconds));
+        On<RevealAutomapEvent>(_ => // MAIN.EXE 0x645b2: the spell only adds symbols, it doesn't discover anything
         {
-            for (int y = 0; y < _map.Height; y++)
-                for (int x = 0; x < _map.Width; x++)
-                    _discovered.Set(x, y, true);
-            Persist();
-            if (_visible) { Hide(); Show(); } // Refresh if currently open
+            Hide();
+            Show(true);
         });
     }
 
@@ -72,6 +70,63 @@ public class AutomapDialog : GameComponent
         }
 
         RefreshMinimap(); // #43: show the corner minimap on map entry if Game.Graphics.Minimap is on
+    }
+
+    // A flashing square that shows where the party is on the small map
+    const float MarkerBlinkSeconds = 0.4f;
+    const byte MarkerColour = (byte)CommonColor.Yellow5;
+    const byte MarkerBorderColour = (byte)CommonColor.Black1;
+    Sprite _marker;
+    SimpleTexture<byte> _markerTexture;
+    float _markerSeconds;
+
+    void UpdatePartyMarker(float deltaSeconds)
+    {
+        var map = _minimapSprite;
+        if (map == null || TryResolve<IParty>()?.Leader is not { } leader)
+        {
+            if (_marker != null)
+            {
+                RemoveChild(_marker);
+                _marker = null;
+            }
+            return;
+        }
+
+        if (_markerTexture == null)
+        {
+            var size = new Vector2(TilePx, TilePx);
+            _markerTexture = new SimpleTexture<byte>(
+                new SpriteId(AssetType.AutomapGfx, 998), "AutomapPartyMarker",
+                TilePx, TilePx,
+                [new Region(Vector2.Zero, size, size, 0)]);
+
+            var buffer = _markerTexture.GetMutableLayerBuffer(0).Buffer;
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                int x = i % TilePx, y = i / TilePx;
+                buffer[i] = x is 0 or TilePx - 1 || y is 0 or TilePx - 1 ? MarkerBorderColour : MarkerColour;
+            }
+        }
+
+        _marker ??= AttachChild(new Sprite(SpriteId.None,
+            DrawLayer.Interface + 1,
+            SpriteKeyFlags.NoTransform,
+            SpriteFlags.LeftAligned,
+            _ => _markerTexture));
+
+        _markerSeconds = (_markerSeconds + deltaSeconds) % (2 * MarkerBlinkSeconds);
+        bool isLit = _markerSeconds < MarkerBlinkSeconds;
+
+        // The map is drawn upside down (FlipVertical): the first row of tiles is at the top
+        var position = leader.GetPosition();
+        var tile = new Vector2(map.Size.X / _map.Width, map.Size.Y / _map.Height);
+        var markerSize = 1.6f * tile;
+        _marker.Position = new Vector3(
+            map.Position.X + position.X * tile.X - markerSize.X / 2,
+            map.Position.Y + map.Size.Y - position.Z * tile.Y - markerSize.Y / 2,
+            0);
+        _marker.Size = isLit ? markerSize : Vector2.Zero;
     }
 
     protected override void Unsubscribed()
@@ -159,20 +214,7 @@ public class AutomapDialog : GameComponent
             _discovered.Set(x, y, true);
     }
 
-    /// <summary>
-    /// A wall blocks sight when its flags bit 0x04 is set (MAP_BlocksSight,
-    /// fcn.00012f4f) — the bit the remake names WriteOverlay; on the automap it means
-    /// "opaque". Out-of-map blocks. Tiles without walls are sight-open.
-    /// </summary>
-    bool BlocksSight(int x, int y)
-    {
-        if (x < 0 || y < 0 || x >= _map.Width || y >= _map.Height)
-            return true;
-        var (wallIndex, wall) = _map.GetWall(x, y);
-        if (wallIndex == 0 || wall == null)
-            return false;
-        return (wall.Properties & UAlbion.Formats.Assets.Labyrinth.Wall.WallFlags.WriteOverlay) != 0;
-    }
+    bool BlocksSight(int x, int y) => _map.BlocksSight(x, y);
 
     /// <summary>
     /// Facing octant as a unit tile step (tile Y = world Z; the camera looks -Z at
@@ -205,24 +247,24 @@ public class AutomapDialog : GameComponent
     void Toggle()
     {
         if (_visible) Hide();
-        else Show();
+        else if (TryResolve<IEventManager>()?.Contexts.Count > 0) return; // Not while a text or another event is running
+        else Show(false);
     }
 
     void Hide()
     {
-        if (_sprite != null)
-        {
-            RemoveChild(_sprite);
-            _sprite = null;
-        }
-        ClearMarkerLabels();
+        if (_view == null)
+            return;
+
+        _view.Remove();
+        _view = null;
         _visible = false;
+        Raise(StartClockEvent.Instance);
         RefreshMinimap(); // bring the corner minimap back if it's enabled
     }
 
     // #43: builds (or rebuilds) the composited automap texture into _texture and reports the party
-    // tile. Shared by the full-screen automap (Show) and the always-on corner minimap (RefreshMinimap)
-    // so both stay pixel-identical. Returns false if the automap tile graphics couldn't be loaded.
+    // tile. Used by the always-on corner minimap (RefreshMinimap). Returns false if the automap tile graphics couldn't be loaded.
     bool BuildTexture(out int partyX, out int partyY)
     {
         partyX = 0;
@@ -236,12 +278,14 @@ public class AutomapDialog : GameComponent
 
         int w = _map.Width * TilePx;
         int h = _map.Height * TilePx;
-        _texture = new SimpleTexture<byte>(
+        // Always draw into the same texture: the sprite on the screen keeps using the one it was created with
+        _texture ??= new SimpleTexture<byte>(
             new SpriteId(AssetType.AutomapGfx, 999), $"Automap:{_mapData.Id}",
             w, h,
             [new Region(Vector2.Zero, new Vector2(w, h), new Vector2(w, h), 0)]);
 
         var buffer = _texture.GetMutableLayerBuffer(0);
+        buffer.Buffer.Clear();
         var party = TryResolve<IParty>();
         var leaderPos = party?.Leader?.GetPosition() ?? Vector3.Zero;
         partyX = (int)MathF.Floor(leaderPos.X);
@@ -262,9 +306,6 @@ public class AutomapDialog : GameComponent
                     BlitMini(mini, buffer, x * TilePx, y * TilePx, w);
 
                 int region = PickTileRegion(x, y, tiles.Regions.Count);
-                if (x == partyX && y == partyY)
-                    region = AutomapGlyphs.PartyMarkerRegion(tiles.Regions.Count);
-
                 if (region < 0)
                     continue;
 
@@ -287,79 +328,17 @@ public class AutomapDialog : GameComponent
             }
         }
 
+        Raise(new TextureDirtyEvent(_texture));
         return true;
     }
 
-    void Show()
+    void Show(bool showCreatures)
     {
-        if (_minimapSprite != null) { RemoveChild(_minimapSprite); _minimapSprite = null; } // don't double-draw with the full map
-        if (!BuildTexture(out int partyX, out int partyY))
-            return;
-
-        int w = _map.Width * TilePx;
-        int h = _map.Height * TilePx;
-        _sprite = AttachChild(new Sprite(SpriteId.None,
-            DrawLayer.Interface,
-            SpriteKeyFlags.NoTransform,
-            SpriteFlags.LeftAligned | SpriteFlags.FlipVertical,
-            _ => _texture));
-
-        // Keep the map's aspect ratio inside an NDC box of ±0.75.
-        float aspect = w / (float)h;
-        var size = aspect >= 1
-            ? new Vector2(1.5f, 1.5f / aspect)
-            : new Vector2(1.5f * aspect, 1.5f);
-        _sprite.Position = new Vector3(-size.X / 2, -size.Y / 2, 0);
-        _sprite.Size = size;
-
-        BuildMarkerLabels(new Vector2(-size.X / 2, -size.Y / 2), size);
-
         _visible = true;
-        Info($"[Automap] shown for {_mapData.Id} ({_map.Width}x{_map.Height}, party at {partyX},{partyY})");
-    }
-
-    // Draw the NAME of each visited goto-point next to its glyph (the original labels its
-    // markers; we only drew the glyph). Positioned in UI-pixel space, converted from the
-    // marker tile's spot within the map sprite's NDC box.
-    void BuildMarkerLabels(Vector2 ndcOrigin, Vector2 ndcSize)
-    {
-        ClearMarkerLabels();
-        var state = TryResolve<IGameState>();
-        var window = TryResolve<UAlbion.Core.IGameWindow>();
-        if (state == null || window == null || _mapData.Automap == null)
-            return;
-
-        foreach (var marker in _mapData.Automap)
-        {
-            if (marker == null || string.IsNullOrWhiteSpace(marker.Name))
-                continue;
-            if (!state.IsAutomapMarkerFound(marker.MarkerId))
-                continue;
-            if (marker.X >= _map.Width || marker.Y >= _map.Height)
-                continue;
-
-            // Tile centre as a fraction of the map, → NDC within the sprite box. The sprite is
-            // FlipVertical, so texture-top (fy=0) is at the NDC top (ndcOrigin.Y + ndcSize.Y).
-            float fx = (marker.X + 0.5f) / _map.Width;
-            float fy = (marker.Y + 0.5f) / _map.Height;
-            float ndcX = ndcOrigin.X + fx * ndcSize.X;
-            float ndcY = ndcOrigin.Y + ndcSize.Y - fy * ndcSize.Y;
-            var ui = window.NormToUi(new Vector2(ndcX, ndcY));
-
-            var label = new UAlbion.Game.Gui.Text.SimpleText(marker.Name)
-                .Ink(Base.Ink.White)
-                .Center();
-            var stacker = new UAlbion.Game.Gui.Controls.FixedPositionStacker()
-                .Add(label, (int)ui.X - 20, (int)ui.Y + 3, 40, 8);
-            _markerLabels.Add(AttachChild(stacker));
-        }
-    }
-
-    void ClearMarkerLabels()
-    {
-        foreach (var label in _markerLabels)
-            RemoveChild((IComponent)label);
-        _markerLabels.Clear();
+        RefreshMinimap(); // Not while the large one is open
+        Raise(StopClockEvent.Instance);
+        _view = AttachChild(new AutomapView(_map, _mapData, (x, y) => _discovered[x, y], BlocksSight, showCreatures, Hide));
+        Info($"[Automap] shown for {_mapData.Id} ({_map.Width}x{_map.Height})");
     }
 
     // #43: opt-in always-on corner minimap (Game.Graphics.Minimap). Reuses the exact automap

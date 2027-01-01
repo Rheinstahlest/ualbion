@@ -1,43 +1,43 @@
 @echo off
-set BINDIR=%~dp0\build\UAlbion\bin\Release\net9.0
+cd /d "%~dp0"
+set BINDIR=%~dp0build\UAlbion\bin\Release\net9.0
 
 if x%1 == xextract goto extract
 if x%1 == xbuild goto build
-if x%1 == xpublish goto publish
-if x%1 == xsr goto sr
-if x%1 == xds goto ds
-dotnet run --project src\ualbion -- %*
+
+if exist "_neu\mods" call :neu                                                                           
+set ARGS=%*
+if "%ARGS%"=="" set ARGS=-d3d
+
+rem Every start gets its own directory in "logs": console.txt = this window, game.txt = detailed report of the game.
+for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH-mm-ss"') do set STAMP=%%i
+set UALBION_SESSION_LOG=%~dp0logs\%STAMP%
+mkdir "%UALBION_SESSION_LOG%"
+powershell -NoProfile -Command "dotnet run -c Release --project src\ualbion -- %ARGS% 2>&1 | Tee-Object -FilePath $env:UALBION_SESSION_LOG\console.txt"
+echo.
+echo Logs: %UALBION_SESSION_LOG%
+pause
 goto end
 
 :extract
 dotnet run --project src\Tools\Exporter
+pause
 goto end
 
 :build
 dotnet build -c Release src\ualbion.full.sln
 copy /Y %BINDIR%\native\win-x64\SDL2.dll %BINDIR%
 copy /Y deps\veldrid-spirv\bin\Debug\libveldrid-spirv.dll %BINDIR%
-pushd %BINDIR%
-goto end
-
-:publish
-set UALBION_PUB=%BINDIR%\publish
-if not exist %UALBION_PUB% goto l1
-RD /S /Q %UALBION_PUB%
-:l1
-dotnet publish -c Release src\ualbion.nodeps.sln
-::copy libveldrid-spirv.dll %UALBION_PUB%
-pushd %UALBION_PUB%
-goto end
-
-:sr
-pushd albion
-runjob SR-Main
-popd
-goto end
-
-:ds
-dotnet run --project src\Tools\DumpSave -- albion\SAVES\SAVE.%2 %3 %4 %5 %6 %7 %8 %9
+pause
 goto end
 
 :end
+goto :eof
+
+rem Changed shaders wait in "_neu" until the game is started the next time, because a running game would load them at once.
+:neu
+echo Taking over new files from "_neu"...
+xcopy /E /Y /I /Q "_neu\mods" "mods"
+if errorlevel 1 goto :eof
+rmdir /S /Q "_neu\mods"
+goto :eof

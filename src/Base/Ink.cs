@@ -12,5 +12,12 @@ public enum Ink : byte
     +64: Damaged
     ??: Gray
     */,
-    Gray = 7
+    Gray = 7,
+
+    // Only used by the mods, for shining letters:
+    Orange = 100,
+    Red = 101,
+    Violet = 102,
+    Blue = 103,
+    Green = 104
 }

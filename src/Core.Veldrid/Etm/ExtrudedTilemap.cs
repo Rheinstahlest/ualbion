@@ -143,6 +143,7 @@ public sealed class ExtrudedTilemap : Component, IExtrudedTilemap
             dungeonFlags |= DungeonTileFlags.Transparent;
         if ((flags & EtmTileFlags.Highlight) != 0) // #65
             dungeonFlags |= DungeonTileFlags.Highlight;
+        dungeonFlags |= (DungeonTileFlags)(uint)(flags & EtmTileFlags.LightingMask);
 
         tiles[index] =
             new DungeonTile
@@ -151,6 +152,7 @@ public sealed class ExtrudedTilemap : Component, IExtrudedTilemap
                 Ceiling = (byte)_dayFloors.GetSubImageAtTime(ceilingSubImage, frame, (flags & EtmTileFlags.CeilingBackAndForth) != 0),
                 Wall = wall,
                 Flags = dungeonFlags,
+                Index = (uint)index,
                 WallSize = subImage.TexSize
             };
         Version++;
@@ -218,6 +220,32 @@ public sealed class ExtrudedTilemap : Component, IExtrudedTilemap
         get => _properties.Data.Fog;
         set { _properties.Modify(static (Vector4 v, ref DungeonTileMapProperties x) => x.Fog = v, value); }
     }
+    /// <summary>X = strength of the light, Y = strength of the shadows, Z = lowest brightness in dark places</summary>
+    public Vector3 Strengths
+    {
+        set
+        {
+            _properties.Modify(static (Vector3 v, ref DungeonTileMapProperties x) =>
+            {
+                x.Origin = x.Origin with { W = v.X };
+                x.Rotation = x.Rotation with { W = v.Y };
+                x.VerticalSpacing = x.VerticalSpacing with { W = v.Z };
+            }, value);
+        }
+    }
+
+    /// <summary>The shadows below people and things, up to 8. X, Z, radius, strength</summary>
+    public void SetFigures(ReadOnlySpan<Vector4> figures)
+    {
+        var f = new Vector4[8];
+        figures[..Math.Min(8, figures.Length)].CopyTo(f);
+        _properties.Modify(static (Vector4[] v, ref DungeonTileMapProperties x) =>
+        {
+            x.Figure0 = v[0]; x.Figure1 = v[1]; x.Figure2 = v[2]; x.Figure3 = v[3];
+            x.Figure4 = v[4]; x.Figure5 = v[5]; x.Figure6 = v[6]; x.Figure7 = v[7];
+        }, f);
+    }
+
     public Vector4 Shade // #33
     {
         get => _properties.Data.Shade;

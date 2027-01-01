@@ -5,6 +5,10 @@ using UAlbion.Config;
 
 namespace UAlbion.Formats.MapEvents;
 
+/// <summary>
+/// Despite its name this doesn't ask whether an NPC is active: the original (0x3cf5f) compares the number with that of the
+/// NPC that triggered the chain. The operation and the immediate value are ignored.
+/// </summary>
 [Event("is_npc_active")]
 public class QueryNpcActiveEvent : QueryEvent
 {

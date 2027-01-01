@@ -218,6 +218,8 @@ public enum GpuTileLayerFlags : uint
     DrawMisc       = 0x20,
     DrawZones      = 0x40,
     DrawDebug      = 0x80,
+    ShiningWater   = 0x100, // Optional: reflections and glitter on the water
+    IndoorWater    = 0x200, // Optional: the current in the channels of the Iskai
 }
 
 [StructLayout(LayoutKind.Sequential)]

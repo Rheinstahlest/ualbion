@@ -20,6 +20,10 @@ public class InputManager : ServiceComponent<IInputManager>, IInputManager
 
     public InputManager()
     {
+        // --- NEU: Hängt den Diagnostik-Logger direkt an den Engine-Start ---
+        AttachChild(new DiagnosticLogger());
+        // -------------------------------------------------------------------
+
         On<InputModeEvent>(SetInputMode);
         On<MouseModeEvent>(e => SetMouseMode(e.Mode));
         On<ToggleMouseLookEvent>(_ =>

@@ -4,6 +4,7 @@ using UAlbion.Core.Events;
 using UAlbion.Game.Events;
 using UAlbion.Game.Gui.Controls;
 using UAlbion.Game.State.Player;
+using UAlbion.Game.Text;
 
 namespace UAlbion.Game.Gui.Inventory;
 
@@ -13,15 +14,22 @@ public class InventoryExitButton : UiElement
     ButtonState _state;
     event Action Click;
 
-    public InventoryExitButton()
+    public InventoryExitButton(Base.SystemText name)
     {
         On<HoverEvent>(_ =>
         {
             var im = Resolve<IInventoryManager>();
-            if (im.ItemInHand.Item.IsNone)
-                _state = ButtonState.Hover;
+            if (!im.ItemInHand.Item.IsNone)
+                return;
+
+            _state = ButtonState.Hover;
+            Raise(new HoverTextEvent(Resolve<ITextFormatter>().Format(name)));
         });
-        On<BlurEvent>(_ => _state = ButtonState.Normal);
+        On<BlurEvent>(_ =>
+        {
+            _state = ButtonState.Normal;
+            Raise(new HoverTextEvent(null));
+        });
         On<UiLeftClickEvent>(_ =>
         {
             var im = Resolve<IInventoryManager>();

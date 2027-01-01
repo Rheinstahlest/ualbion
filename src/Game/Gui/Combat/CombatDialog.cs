@@ -1,4 +1,5 @@
-﻿using System;
+﻿using UAlbion.Game.Events;
+using System;
 using System.Collections.Generic;
 using UAlbion.Api.Eventing;
 using UAlbion.Formats.Assets.Save;
@@ -19,6 +20,7 @@ public class CombatDialog : Dialog
     public CombatDialog(int depth, IReadOnlyBattle battle) : base(DialogPositioning.Center, depth)
     {
         On<EndCombatEvent>(_ => Remove());
+        On<AbortEventChainsEvent>(_ => Remove()); // A game is loaded during the fight
         On<ShowCombatDialogEvent>(e => SetVisible(e.Show));
 
         _battle = battle ?? throw new ArgumentNullException(nameof(battle));
@@ -43,6 +45,13 @@ public class CombatDialog : Dialog
         });
     }
 
+    // The golden cursor of the map or of the inventory must not stay when the fight begins
+    protected override void Subscribed()
+    {
+        base.Subscribed();
+        Raise(new SetCursorEvent(Base.CoreGfx.Cursor));
+    }
+
     void SetVisible(bool show)
     {
         foreach (var child in Children)
@@ -55,6 +64,7 @@ public class CombatDialog : Dialog
         // the battle view (monster animations, hit splashes) and the status-bar messages,
         // then the grid returns for the next round's orders. (Direct calls, not Raise —
         // Raise skips the sender's own handlers.)
+        Raise(new ClearCombatActionIconsEvent()); // Before the tiles are hidden, because then they don't get any events
         SetVisible(false);
         RaiseA(new BeginCombatRoundEvent()).OnCompleted(() => SetVisible(true));
     }

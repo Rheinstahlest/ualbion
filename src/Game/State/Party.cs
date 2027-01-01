@@ -171,7 +171,11 @@ public class Party : ServiceComponent<IParty>, IParty
         return true;
     }
 
-    static void SetLastResult(bool result) => ((EventContext)Context).LastEventResult = result;
+    static void SetLastResult(bool result)
+    {
+        if (Context is EventContext context)
+            context.LastEventResult = result;
+    }
 
     public void Clear()
     {

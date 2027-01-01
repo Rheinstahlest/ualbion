@@ -26,7 +26,8 @@ public class Querier : Component // : ServiceComponent<IQuerier>, IQuerier
         OnQuery<        QueryLeaderEvent, bool>(q => Resolve<IGameState>().Party.Leader.Id == q.PartyMemberId);
         OnQuery<           QueryMapEvent, bool>(q => FormatUtil.Compare(q.Operation, Resolve<IGameState>().MapId.Id, q.MapId.Id));
         OnQuery<QueryPreviousActionResultEvent, bool> (_ => ((EventContext)Context).LastEventResult);
-        OnQuery<   QueryRandomChanceEvent, bool>(q => Resolve<IRandom>().Generate(100) < q.Argument);
+        OnQuery<   QueryRandomChanceEvent, bool>(q => // 0x3d061
+            q.Operation != QueryOperation.NonZero && FormatUtil.Compare(q.Operation, Resolve<IRandom>().Generate(100), q.Argument));
         OnQuery<         QuerySwitchEvent, bool>(q => FormatUtil.Compare(q.Operation, Resolve<IGameState>().GetSwitch(q.SwitchId) ? 1 : 0, q.Immediate));
         OnQuery<         QueryTickerEvent, bool>(q => FormatUtil.Compare(q.Operation, Resolve<IGameState>().GetTicker(q.TickerId), q.Immediate));
         OnQuery<    QueryTriggerTypeEvent, bool>(q => ((EventContext)Context).Source.Trigger == (TriggerType)q.Argument);
@@ -53,9 +54,18 @@ public class Querier : Component // : ServiceComponent<IQuerier>, IQuerier
             Raise(new ModifyItemCountEvent(NumericOperation.SubtractAmount, 1, (ItemId)used));
             Raise(new ModifyItemCountEvent(NumericOperation.AddAmount, 1, e.ItemId));
         });
-        // SCRIPT-02: "active" = NOT disabled (was un-negated), and key on the NPC index q.NpcNum
-        // (was q.Immediate, the comparison byte, so it always tested NPC 0). Mirrors line ~109.
-        OnQuery<      QueryNpcActiveEvent, bool>(q => !Resolve<IGameState>().IsNpcDisabled(MapId.None, (byte)q.NpcNum));
+        // Asks which NPC triggered the chain (0x3cf5f), e.g. "if it was NPC 3 then switch NPC 3 off". For an item that is
+        // used on the map the original has the number of the item there, for the party it's 0. Never true in conversations.
+        OnQuery<      QueryNpcActiveEvent, bool>(q =>
+        {
+            var source = ((EventContext)Context).Source;
+            return source.AssetId.Type switch
+            {
+                AssetType.Map => source.NpcNum == q.NpcNum,
+                AssetType.Item => source.AssetId.Id == q.NpcNum,
+                _ => false
+            };
+        });
         OnQuery<QueryScriptDebugModeEvent, bool>(_ => false);
         OnQuery<  QueryIsCurrentMap2DEvent, bool>(_ =>
         {
@@ -78,11 +88,12 @@ public class Querier : Component // : ServiceComponent<IQuerier>, IQuerier
 
         OnQuery<QueryConsciousEvent, bool>(q =>
         {
-            var state = Resolve<IGameState>();
-            var member = state.GetSheet(q.PartyMemberId.ToSheet());
+            // Someone who isn't in the party never counts as conscious (MAIN.EXE 0x3d154, 0x358d1)
+            var member = Resolve<IGameState>().Party.StatusBarOrder.FirstOrDefault(x => x.Id == q.PartyMemberId);
             if (member == null)
                 return false;
-            return (member.Combat.Conditions & PlayerConditions.UnconsciousMask) == 0;
+            const PlayerConditions mask = PlayerConditions.Unconscious | PlayerConditions.Paralysed | PlayerConditions.Fleeing | PlayerConditions.Asleep;
+            return ((member.Effective?.Combat?.Conditions ?? 0) & mask) == 0;
         });
 
         OnQuery<QueryEventUsedEvent, bool>(_ =>
@@ -120,22 +131,13 @@ public class Querier : Component // : ServiceComponent<IQuerier>, IQuerier
             return result == q.Argument;
         });
 
-        OnQuery<QueryChainActiveEvent, bool>(q => !Resolve<IGameState>().IsChainDisabled(q.MapId, q.ChainNum));
-        OnQuery<QueryNpcActiveOnMapEvent, bool>(q => !Resolve<IGameState>().IsNpcDisabled(q.MapId, q.NpcNum));
+        // Both return the bit that EventChainOffEvent and ModifyNpcOffEvent set, so they are true if it's switched OFF (0x3cb79, 0x3cbe6)
+        OnQuery<QueryChainActiveEvent, bool>(q => Resolve<IGameState>().IsChainDisabled(q.MapId, q.ChainNum));
+        OnQuery<QueryNpcActiveOnMapEvent, bool>(q => Resolve<IGameState>().IsNpcDisabled(q.MapId, q.NpcNum));
         // QRY-01: guard the NPC array against OOB (q.Immediate is a byte, Npcs is fixed-size) and
         // null slots, mirroring the QueryUnkC handler below.
-        OnQuery<QueryNpcXEvent, bool>(q =>
-        {
-            var npcs = Resolve<IGameState>().Npcs;
-            var npc = q.Immediate < npcs.Count ? npcs[q.Immediate] : null;
-            return npc != null && FormatUtil.Compare(q.Operation, npc.X, q.Argument);
-        });
-        OnQuery<QueryNpcYEvent, bool>(q =>
-        {
-            var npcs = Resolve<IGameState>().Npcs;
-            var npc = q.Immediate < npcs.Count ? npcs[q.Immediate] : null;
-            return npc != null && FormatUtil.Compare(q.Operation, npc.Y, q.Argument);
-        });
+        OnQuery<QueryNpcXEvent, bool>(q => GetPosition(q.Immediate) is { } position && FormatUtil.Compare(q.Operation, position.X, q.Argument));
+        OnQuery<QueryNpcYEvent, bool>(q => GetPosition(q.Immediate) is { } position && FormatUtil.Compare(q.Operation, position.Y, q.Argument));
 
         // The four formerly-unknown opcodes, RE batch 5C (dispatcher table 0x3ca53):
 
@@ -152,9 +154,10 @@ public class Querier : Component // : ServiceComponent<IQuerier>, IQuerier
             else
             {
                 var npc = q.Immediate < state.Npcs.Count ? state.Npcs[q.Immediate] : null;
-                if (npc == null)
+                // Only on 2D maps, on 3D maps it's always false (MAIN.EXE 0x3ce07)
+                if (npc == null || npc.Id.IsNone || TryResolve<IMapManager>()?.Current?.MapData?.MapType == UAlbion.Formats.Assets.Maps.MapType.ThreeD)
                     return false;
-                facing = npc.Angle / 64 & 3; // 256-step angle → quadrant (INFERRED mapping)
+                facing = (int)npc.FacingDirection;
             }
             return FormatUtil.Compare(q.Operation, facing, q.Argument);
         });
@@ -240,6 +243,27 @@ public class Querier : Component // : ServiceComponent<IQuerier>, IQuerier
         OnQuery<QueryUnk8Event, bool>(_ => false);
         OnQuery<QueryUnkDEvent, bool>(_ => false);
         OnQuery<QueryUnk24Event, bool>(_ => false);
+    }
+
+    /// <summary>The tile of an NPC, or of the party if the number is 255 (0x3d834)</summary>
+    (int X, int Y)? GetPosition(byte npcNum)
+    {
+        if (npcNum != 0xff)
+        {
+            var state = Resolve<IGameState>();
+            if (npcNum >= state.Npcs.Count || state.Npcs[npcNum] is not { } npc || state.IsNpcDisabled(MapId.None, npcNum))
+                return null;
+
+            return (npc.X, npc.Y);
+        }
+
+        if (TryResolve<IParty>()?.Leader is not { } leader)
+            return null;
+
+        var position = leader.GetPosition();
+        return TryResolve<IMapManager>()?.Current?.MapData?.MapType == UAlbion.Formats.Assets.Maps.MapType.ThreeD
+            ? ((int)position.X, (int)position.Z)
+            : ((int)System.MathF.Round(position.X), (int)System.MathF.Round(position.Y));
     }
 
     /// <summary>Camera yaw → facing quadrant 0..3 (the original's 0x153b38 word).</summary>

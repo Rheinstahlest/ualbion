@@ -1,3 +1,4 @@
+using UAlbion.Config;
 using System;
 using System.Collections.Generic;
 using UAlbion.Api.Eventing;
@@ -17,7 +18,7 @@ namespace UAlbion.Game.Combat;
 /// sequences cast samples with the projectile flight; we play them together (the samples
 /// and order match — only the inter-sample timing differs, inaudible in practice).
 /// </summary>
-public class CombatAudio : Component
+public class CombatAudio : GameComponent
 {
     static readonly Dictionary<SpellId, Base.Sample[]> CastSamples = BuildCastTable();
 
@@ -70,8 +71,15 @@ public class CombatAudio : Component
         return t;
     }
 
-    public CombatAudio()
+    readonly IReadOnlyBattle _battle;
+    const int PistolMissile = 4; // See BattleView.Missiles
+    const int RobotMissile = 5;
+    bool IsKrondir(int tile) => _battle.GetTile(tile)?.SheetId.ToString().Contains("Krondir", StringComparison.Ordinal) ?? false;
+    bool IsParty(int tile) => _battle.GetTile(tile)?.SheetId.Type == AssetType.PartySheet;
+
+    public CombatAudio(IReadOnlyBattle battle)
     {
+        _battle = battle ?? throw new ArgumentNullException(nameof(battle));
         On<CombatHitEvent>(e =>
         {
             if (e.Heal)
@@ -86,14 +94,26 @@ public class CombatAudio : Component
             // Sample 268 is the shared HIT thud, played on EVERY damaging hit — not a death
             // scream (fcn.0004dec9 plays it before the LP check; death adds no extra sound).
             // Party-side victims at vol 100 / 11025 Hz, monsters at vol 60 / 15000 Hz,
-            // both with the original's ±50 variation on volume/pitch.
-            bool isPartyTile = e.TileIndex / SavedGame.CombatColumns >= SavedGame.CombatRowsForMobs;
+            // both with the original's "variation 50", which is ±25 on the volume and ±25 Hz (MAIN.EXE 0x62b3e).
+            bool isPartyTile = IsParty(e.TileIndex); // Not by the row, as monsters can also stand in the first row of the party
             var rng = TryResolve<IRandom>();
-            int jitter = rng == null ? 0 : rng.Generate(101) - 50; // -50..50, the "variation 50" knob
+            int Vary() => rng == null ? 0 : rng.Generate(50) - 25;
             if (isPartyTile)
-                Play(Base.Sample.DeathScream, (byte)Math.Clamp(100 + jitter / 4, 1, 127), (ushort)(11025 + jitter * 25));
+                Play(Base.Sample.DeathScream, (byte)Math.Clamp(100 + Vary(), 1, 127), (ushort)(11000 + Vary()));
             else
-                Play(Base.Sample.DeathScream, (byte)Math.Clamp(60 + jitter / 4, 1, 127), (ushort)(15000 + jitter * 25));
+                Play(Base.Sample.DeathScream, (byte)Math.Clamp(60 + Vary(), 1, 127), (ushort)(15000 + Vary()));
+        });
+
+        // Optional, the original is silent here (see docs/re/RE_COMBATAUDIO.md)
+        On<CombatStrikeEvent>(e =>
+        {
+            if (!ReadVar(V.Game.Ui.CombatSounds))
+                return;
+
+            if (e.Missile >= 0)
+                Play(e.Missile is PistolMissile or RobotMissile ? Base.Sample.MultipleImpacts : Base.Sample.Unknown235, 90, 0);
+            else if (!IsParty(e.TileIndex))
+                Play(IsKrondir(e.TileIndex) ? Base.Sample.Sawing : Base.Sample.Growl, 80, 0);
         });
 
         On<CombatCastEvent>(e =>
@@ -106,5 +126,5 @@ public class CombatAudio : Component
     }
 
     void Play(Base.Sample sample, byte volume, ushort frequency)
-        => Raise(new SoundEffectEvent(sample, volume, 0, 0, frequency, SoundMode.GlobalOneShot));
+        => Raise(new SoundEffectEvent(sample, 0, volume, 0, frequency, SoundMode.GlobalOneShot));
 }

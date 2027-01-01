@@ -1,3 +1,5 @@
+using UAlbion.Formats.Assets;
+using UAlbion.Formats.Assets.Inv;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -36,8 +38,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     // moves (CombatPosition can change). Party members are also distinct instances.
     readonly Dictionary<ICombatParticipant, int> _liveHp = [];
     // Queued per-character actions (chosen by player via context menu before the round
-    // begins). Members not in this map fall through to default Melee — matches Albion's
-    // "leave defaults" behaviour when the player doesn't explicitly set actions.
+    // begins). Members not in this map do nothing.
     readonly Dictionary<SheetId, QueueCombatActionEvent> _pendingActions = [];
     // Damage traps placed by trap/mine spells, keyed by tile index. Triggered when a
     // combatant moves onto the tile (MoveCombatant); single-use like the original's.
@@ -63,6 +64,7 @@ public class Battle : GameComponent, IReadOnlyBattle
 
     public IReadOnlyList<ICombatParticipant> Mobs { get; }
     public event Action Complete;
+    public CombatResult Result { get; private set; }
 
     public Battle(MonsterGroupId groupId, SpriteId backgroundId)
     {
@@ -80,7 +82,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         _groupId = groupId;
         Mobs = _mobs;
         AttachChild(new CombatActionPicker());
-        AttachChild(new CombatAudio());
+        AttachChild(new CombatAudio(this));
         AttachChild(new BattleView(this)); // the animated battle scene (backdrop + monster sprites)
 
         // The painted combat backdrop is the original's 360x192 blit at (0,0) (the status
@@ -111,25 +113,46 @@ public class Battle : GameComponent, IReadOnlyBattle
             Raise(new CombatDialog.ShowCombatDialogEvent(true));
         });
 
-    // "Advance party": queue a one-row-forward Move for every live party member whose forward
-    // tile is currently free. Routed through OnQueueAction so the claim mask applies (two
-    // members can never book the same destination). Front-most members are processed first.
+    /// <summary>
+    /// "Advance party": if the first rows of the monsters are empty then the whole group of monsters comes one row closer.
+    /// That happens at once, and only once per round (MAIN.EXE 0x56dc8).
+    /// </summary>
     void AdvanceParty()
     {
-        foreach (var p in LiveParticipants(forParty: true).OrderBy(TileOf).ToList())
+        if (!CanAdvance || HasAdvanced)
+            return;
+
+        HasAdvanced = true;
+        for (int tile = SavedGame.CombatRowsForMobs * SavedGame.CombatColumns - 1; tile >= 0; tile--)
         {
-            int tile = TileOf(p);
-            if (tile < 0) continue;
-            int target = tile - SavedGame.CombatColumns; // one row toward the enemy
-            if (target < 0) continue;
-            // Don't advance a member whose forward tile leaves the party rows — it would be
-            // rejected at execution with a spurious "move blocked" message. Front-liners stay.
-            if (target / SavedGame.CombatColumns < SavedGame.CombatRowsForMobs) continue;
-            if (_tiles[target] != null && LifePoints(_tiles[target]) > 0) continue;
-            // Direct call, not Raise — the exchange skips a sender's own subscriptions.
-            OnQueueAction(new QueueCombatActionEvent(p.SheetId, CombatAction.Move, target));
+            int target = tile + SavedGame.CombatColumns;
+            if (_tiles[tile] is { } mob && !IsParty(mob))
+            {
+                _tiles[tile] = null;
+                _tiles[target] = mob;
+                Raise(new CombatWalkEvent(tile, [target]));
+            }
+
+            if (_traps.Remove(tile, out var damage))
+                _traps[target] = damage;
+        }
+
+        RefreshTargetHighlights();
+    }
+
+    /// <summary>There is only room to advance while no monster stands in the rows 3 to 5 (MAIN.EXE 0x56966)</summary>
+    public bool CanAdvance
+    {
+        get
+        {
+            for (int tile = 2 * SavedGame.CombatColumns; tile < _tiles.Length; tile++)
+                if (_tiles[tile] is { } mob && !IsParty(mob))
+                    return false;
+            return true;
         }
     }
+
+    public bool HasAdvanced { get; private set; }
 
     void OnQueueAction(QueueCombatActionEvent e)
     {
@@ -226,6 +249,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     }
 
     static readonly QueueCombatActionEvent DefaultAction = new(default, CombatAction.Melee, -1);
+    static readonly QueueCombatActionEvent NoAction = new(default, CombatAction.None, -1);
 
     /// <summary>
     /// Look up the action queued for this combatant, or the default (Melee, no explicit
@@ -240,13 +264,17 @@ public class Battle : GameComponent, IReadOnlyBattle
             _pendingActions.Remove(p.SheetId);
             return choice;
         }
-        return DefaultAction;
+
+        // Members without an order do nothing (MAIN.EXE 0x4b0f9 skips everybody without an action, and 0x4bdf2 only
+        // chooses one for the monsters)
+        return IsParty(p) ? NoAction : DefaultAction;
     }
 
-    // Playback pacing: how long the active-combatant highlight shows before the action
-    // resolves, and how long the result (damage flash / number) stays before the next turn.
-    const float TurnDelaySeconds = 0.3f;
-    const float TurnResultDelaySeconds = 0.5f;
+    // A message stays for at least this long before the next one replaces it, depending on the "Combat text delay" option
+    // (MAIN.EXE 0x2f788). The animations go on in the meantime.
+    const float MessageSecondsPerDelayStep = 0.05f;
+    readonly Queue<Text.IText> _messages = new();
+    long _messageUntil; // Environment.TickCount64
 
     bool _roundInProgress;
 
@@ -276,8 +304,47 @@ public class Battle : GameComponent, IReadOnlyBattle
         }
     }
 
+    /// <summary>
+    /// Shows the messages that came up during a round one after the other, each long enough to be read. The last one is
+    /// still on the screen when this returns.
+    /// </summary>
+    async AlbionTask ShowQueuedMessages()
+    {
+        while (_messages.TryDequeue(out var message))
+        {
+            await WaitForMessage();
+            if (Exchange == null || _combatEnded)
+            {
+                _messages.Clear();
+                return;
+            }
+
+            Raise(new DescriptionTextEvent(message));
+            var seconds = MessageSecondsPerDelayStep * ReadVar(V.User.Gameplay.CombatDelay);
+            _messageUntil = Environment.TickCount64 + (long)(seconds * 1000);
+        }
+    }
+
+    /// <summary>
+    /// Waits until the current message was on the screen long enough.
+    /// </summary>
+    async AlbionTask WaitForMessage()
+    {
+        var remaining = _messageUntil - Environment.TickCount64;
+        if (remaining > 0 && Exchange != null)
+            await RaiseA(new WallClockTimerEvent(remaining / 1000.0f));
+    }
+
+    // The damage stays on the grid until the next round begins (MAIN.EXE 0x5739a)
+    readonly Dictionary<ICombatParticipant, int> _lastDamage = [];
+    public int GetLastDamage(ICombatParticipant participant)
+        => participant != null && _lastDamage.TryGetValue(participant, out var damage) ? damage : 0;
+
     async AlbionTask RunRound()
     {
+        HasAdvanced = false;
+        _messages.Clear();
+        _lastDamage.Clear();
         var partyAlive = LiveParticipants(forParty: true).ToList();
         var mobsAlive  = LiveParticipants(forParty: false).ToList();
         if (CheckBattleOver(partyAlive.Count, mobsAlive.Count))
@@ -289,48 +356,48 @@ public class Battle : GameComponent, IReadOnlyBattle
             if (LifePoints(attacker) <= 0) continue; // killed earlier this round
             if (!CanAct(attacker))
             {
-                // The original announces why the turn is lost (SYSTEXTS 762..773 via
-                // fcn.000363c2) — show the line and give the player a beat to read it.
-                var conds = Conditions(attacker);
-                var message = ConditionMessage(conds);
-                if (message != null)
-                {
-                    ShowCombatMessage(message.Value, attacker);
-                    await RaiseA(new WallClockTimerEvent(TurnDelaySeconds));
-                }
-                continue;
+                continue; // The message was already shown when the condition began (MAIN.EXE 0x363c2)
             }
 
-            // Playback: highlight whose turn it is, give the player a beat to register it,
-            // resolve the action (which raises CombatHitEvents), then pause on the result.
+            // Playback: resolve the action (which raises the presentation events), then wait until
+            // all of its animations are over, as every one of them blocks the original.
             Raise(new CombatTurnHighlightEvent(TileOf(attacker)));
-            await RaiseA(new WallClockTimerEvent(TurnDelaySeconds));
-            if (Exchange == null || _combatEnded) return;
-            TakeTurn(attacker, forParty: isParty);
+            Raise(new CombatActorEvent(attacker.SheetId));
+            await TakeTurn(attacker, forParty: isParty);
+            await ShowQueuedMessages(); // Moves, spells and so on
             // The turn itself may end the battle (kill, retreat, boss surrender -> endgame):
             // HandleCombatEnd detaches this component, and RaiseA on a detached component
             // throws NRE — re-check before the post-turn pause.
             if (Exchange == null || _combatEnded) return;
-            await RaiseA(new WallClockTimerEvent(TurnResultDelaySeconds));
+            await RaiseA(new CombatSettleEvent());
             if (Exchange == null || _combatEnded) return;
+            // The others may have something to say about it (Tom's seed in the last fight)
+            foreach (var fallen in RemoveUnconscious())
+            {
+                await RaiseQueryA(new TriggerActionEvent(ActionType.UnkE, 0, AssetId.None, new PartyMemberId(AssetType.PartyMember, fallen.SheetId.Id)));
+                if (Exchange == null || _combatEnded) return;
+            }
+
+            if (_isSurrendering)
+            {
+                Raise(new EndCombatEvent(CombatResult.Surrender));
+                HandleCombatEnd(CombatResult.Surrender); // Raise() skips own handlers
+                return;
+            }
 
             if (!LiveParticipants(forParty: true).Any() || !LiveParticipants(forParty: false).Any())
                 break;
         }
 
+        await WaitForMessage();
         if (Exchange == null || _combatEnded)
             return;
 
         Raise(new CombatTurnHighlightEvent(-1));
+        Raise(new CombatActorEvent(default));
+        Raise(new DescriptionTextEvent(null)); // The grid comes back without a message
 
-        // End-of-round status decay. Only handles transient combat conditions whose
-        // duration semantics are unambiguous: Asleep wakes up after a round of taking
-        // hits (we always clear here rather than gating on damage, because nothing
-        // wakes a sleeping target if no-one attacks them in a 1v1 stunlock). Permanent
-        // conditions (Unconscious, Poisoned, Paralysed, etc.) are deliberately left
-        // alone — clearing them speculatively would corrupt the original engine's
-        // pacing. See docs/re/RE_COMBAT.md Phase 2.6 for the full per-condition tick table.
-        DecaySleepOnAllCombatants();
+        // Conditions don't end by themselves. Only damage wakes somebody up (MAIN.EXE 0x4df1e).
         CombatBuffs.TickRound();
 
         CheckBattleOver(
@@ -358,7 +425,28 @@ public class Battle : GameComponent, IReadOnlyBattle
         return false;
     }
 
+    // Doesn't need to stop the clock, no time passes in the combat scene. Starting it again afterwards led to a crash,
+    // because Complete has already removed this component.
+    async AlbionTask FinishVictory()
+    {
+        Raise(new DescriptionTextEvent(null));
+
+        // The experience is shown on top of the screen with the booty (MAIN.EXE 0x648a7)
+        AlbionTask loot = _loot.Count > 0 || _lootGold > 0 || _lootRations > 0
+            ? RaiseA(new ShowBattleLootEvent(_loot, _lootGold, _lootRations))
+            : AlbionTask.CompletedTask;
+
+        await AwardExperience();
+        await loot;
+        if (Exchange == null)
+            return;
+
+        ClearCombatScopedConditions();
+        Complete?.Invoke();
+    }
+
     bool _combatEnded;
+    bool _isSurrendering;
 
     /// <summary>
     /// Immediate teardown when a save is loaded / new game starts while a battle is live
@@ -381,26 +469,16 @@ public class Battle : GameComponent, IReadOnlyBattle
         if (_combatEnded) // Guard against double-handling (external raise + direct call)
             return;
         _combatEnded = true;
+        Result = result;
 
         if (result == CombatResult.Victory)
         {
-            AwardExperience();
-            if (_loot.Count > 0 || _lootGold > 0 || _lootRations > 0)
-            {
-                // Show the booty window and only return to the map once it's dismissed. The
-                // original blocks here (fcn.0004e124); raising it fire-and-forget and then
-                // popping the combat scene (Complete) on the same tick tore the window down
-                // before it could render — the loot was collectable in code but never shown.
-                var items = _loot.Select(kvp => (kvp.Key, (ushort)Math.Min(ushort.MaxValue, kvp.Value))).ToList();
-                int gold = _lootGold, rations = _lootRations;
-                _ = WithFrozenClock(this, async x =>
-                {
-                    await x.RaiseA(new ShowBattleLootEvent(items, gold, rations));
-                    x.ClearCombatScopedConditions();
-                    x.Complete?.Invoke();
-                });
-                return;
-            }
+            // Show the experience and booty windows and only return to the map once they're dismissed. The
+            // original blocks here (fcn.0004e124); raising it fire-and-forget and then
+            // popping the combat scene (Complete) on the same tick tore the window down
+            // before it could render — the loot was collectable in code but never shown.
+            _ = FinishVictory();
+            return;
         }
         ClearCombatScopedConditions();
         Complete?.Invoke();
@@ -443,7 +521,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// for movement, 762..773 for per-condition turn messages (fcn.000363c2 emits
     /// 762 + conditionIndex). "{NAME}" texts take the combatant's display name.
     /// </summary>
-    void ShowCombatMessage(Base.SystemText text, ICombatParticipant subject = null)
+    void ShowCombatMessage(Base.SystemText text, ICombatParticipant subject = null, ICombatParticipant victim = null, ItemId weapon = default, params object[] args)
     {
         var tf = TryResolve<Text.ITextFormatter>();
         if (tf == null)
@@ -456,46 +534,70 @@ public class Battle : GameComponent, IReadOnlyBattle
         // implicit Combatant token (covers a bare {NAME} with no context token in the SYSTEXT).
         var sheet = subject?.Effective;
         if (subject != null)
+        {
             Raise(new SetContextEvent(UAlbion.Game.Text.ContextType.Combatant, (AssetId)subject.SheetId));
+            Raise(new SetContextEvent(UAlbion.Game.Text.ContextType.Subject, (AssetId)subject.SheetId)); // The texts about conditions use {SUBJ}
+        }
+        if (victim != null)
+            Raise(new SetContextEvent(UAlbion.Game.Text.ContextType.Victim, (AssetId)victim.SheetId));
+        if (!weapon.IsNone)
+            Raise(new SetContextEvent(UAlbion.Game.Text.ContextType.Weapon, (AssetId)weapon));
+
         var source = sheet == null
-            ? tf.Format(text)
-            : tf.Format(text, new System.Collections.Generic.List<(Text.Token, object)> { (Text.Token.Combatant, sheet) });
-        Raise(new DescriptionTextEvent(source));
+            ? tf.Format(text, args)
+            : tf.Format(text, new List<(Text.Token, object)> { (Text.Token.Combatant, sheet) }, args);
+
+        if (!_roundInProgress)
+        {
+            Raise(new DescriptionTextEvent(source));
+            return;
+        }
+
+        // The names have to be filled in now, as the next message can be about somebody else
+        var blocks = source.GetBlocks().ToList();
+        _messages.Enqueue(new Text.DynamicText(() => blocks));
     }
 
     /// <summary>
-    /// The condition message for a combatant whose turn is affected, in the original's
-    /// priority order (SYSTEXTS 762..773). Null when no relevant condition is present.
+    /// The name of a spell in the current language.
     /// </summary>
-    static Base.SystemText? ConditionMessage(UAlbion.Formats.Assets.Sheets.PlayerConditions conds)
+    string GetSpellName(SpellId id, SpellData spell) => spell.Name.IsNone ? id.ToString() : Assets.LoadStringSafe(spell.Name);
+
+    /// <summary>
+    /// "X receives N damage!" (MAIN.EXE 0x4dec9, used for weapons, spells and traps)
+    /// </summary>
+    void ShowDamageMessage(ICombatParticipant victim, int damage)
     {
-        if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.Unconscious) != 0) return Base.SystemText.Condition_XIsUnconscious;
-        if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.Paralysed) != 0)   return Base.SystemText.Condition_XIsUnableToMove;
-        if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.Asleep) != 0)      return Base.SystemText.Condition_XIsAsleep;
-        if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.Panicking) != 0)   return Base.SystemText.Condition_XIsPanicking;
-        if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.Insane) != 0)      return Base.SystemText.Condition_XHasGoneInsane;
-        return null;
+        _lastDamage[victim] = damage;
+        if (IsParty(victim))
+            Raise(new CombatPortraitEvent(victim.SheetId, damage, false));
+
+        ShowCombatMessage(Base.SystemText.CombatMsg_XReceivesNDamage, null, victim, default, damage);
+    }
+
+    /// <summary>
+    /// "X is attacking Y with Z!" or "X attacks Y!" if there is no weapon (MAIN.EXE 0x4ec57)
+    /// </summary>
+    void ShowAttackMessage(ICombatParticipant attacker, ICombatParticipant victim)
+    {
+        var weapon = attacker?.Effective?.Inventory?.RightHand?.Item ?? AssetId.None;
+        if (weapon.Type == AssetType.Item)
+            ShowCombatMessage(Base.SystemText.CombatMsg_XIsAttackingXWithX, attacker, victim, weapon);
+        else
+            ShowCombatMessage(Base.SystemText.CombatMsg_XAttacksX, attacker, victim);
     }
 
     /// <summary>
     /// Monsters leave the grid when killed (the original plays a death animation then
-    /// clears the cell). Party members stay — unconscious bodies remain visible.
+    /// clears the cell). Unconscious members are removed after the turn, see RemoveUnconscious.
     /// </summary>
     // Post-combat loot, RE'd from MAIN.EXE fcn.0004e124 (monster-death dump): a killed
     // monster's equipped items + backpack + gold (sheet+0x18) + rations (sheet+0x1A) go
     // into the loot list; broken party gear is added here too (fcn.000665ce moves it to
     // the same list). Presented at victory in the battle-loot window.
-    readonly Dictionary<ItemId, int> _loot = [];
+    readonly List<ItemSlot> _loot = [];
     int _lootGold;
     int _lootRations;
-
-    void AddLoot(ItemId item, int amount)
-    {
-        if (item.IsNone || amount <= 0)
-            return;
-        _loot.TryGetValue(item, out int existing);
-        _loot[item] = existing + amount;
-    }
 
     void RemoveMonsterCorpse(ICombatParticipant p)
     {
@@ -506,7 +608,8 @@ public class Battle : GameComponent, IReadOnlyBattle
             _tiles[tile] = null;
         _corpses.Add(p);
         _xpPool += p.Effective?.ExperienceReward ?? 0;
-        CollectMonsterLoot(p);
+        if (!_losesLoot)
+            CollectMonsterLoot(p);
     }
 
     void CollectMonsterLoot(ICombatParticipant p)
@@ -517,22 +620,29 @@ public class Battle : GameComponent, IReadOnlyBattle
 
         foreach (var slot in inv.EnumerateAll())
             if (slot != null && slot.Item.Type == AssetType.Item)
-                AddLoot(slot.Item, Math.Max(1, (int)slot.Amount));
+                _loot.Add(new ItemSlot(new InventorySlotId(InventoryType.CombatLoot, 0, ItemSlotId.None)).Set(slot.Item, slot.Amount, slot.Flags, slot.Charges, slot.Enchantment)); // With its charges and so on (MAIN.EXE 0x4e124)
 
         _lootGold += inv.Gold?.Amount ?? 0;
         _lootRations += inv.Rations?.Amount ?? 0;
     }
 
-    void AwardExperience()
+    async AlbionTask AwardExperience()
     {
+        var tf = Resolve<Text.ITextFormatter>();
         if (_xpPool <= 0)
+        {
+            await RaiseA(new ShowMessageWindowEvent(tf.Format(Base.SystemText.PostCombat_NoOneGainedAnyExperience)));
             return;
+        }
 
         var living = LiveParticipants(forParty: true).ToList();
         if (living.Count == 0)
             return;
 
         int each = Math.Max(1, _xpPool / living.Count);
+
+        // First the points for everybody are shown, and then the new level of each member who has reached one (MAIN.EXE 0x64f8a)
+        await RaiseA(new ShowMessageWindowEvent(tf.Format(Base.SystemText.PostCombat_EverybodyInThePartyGainsNExperiencePoints, each)));
         foreach (var member in living)
         {
             var target = TryToTarget(member);
@@ -544,6 +654,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         Info($"[Combat] Victory: {_xpPool} XP pooled, {each} each to {living.Count} living members");
         TraceLog.Emit("combat_xp", ("total", _xpPool), ("each", each), ("members", living.Count));
         _xpPool = 0;
+        await RaiseA(new ShowMessageWindowEvent(null)); // Wait for the messages about new levels
     }
 
     /// <summary>
@@ -558,24 +669,6 @@ public class Battle : GameComponent, IReadOnlyBattle
     static int EffectiveSpeed(ICombatParticipant p)
         => (p?.Effective?.Attributes?.Speed?.Current ?? 0)
            + (p != null ? CombatBuffs.Bonus(p, CombatBuffs.BuffKind.Speed) : 0);
-
-    void DecaySleepOnAllCombatants()
-    {
-        foreach (var p in _mobs)
-        {
-            if (LifePoints(p) <= 0) continue;
-            if ((Conditions(p) & UAlbion.Formats.Assets.Sheets.PlayerConditions.Asleep) == 0) continue;
-            var target = TryToTarget(p);
-            if (target != null)
-            {
-                Raise(new ChangeStatusEvent(target.Value, UAlbion.Formats.Assets.Sheets.PlayerCondition.Asleep, NumericOperation.SubtractAmount, 1));
-            }
-            else if (_liveConditions.TryGetValue(p, out var c)) // monster — wake via the shadow
-            {
-                _liveConditions[p] = c & ~UAlbion.Formats.Assets.Sheets.PlayerConditions.Asleep;
-            }
-        }
-    }
 
     IEnumerable<ICombatParticipant> LiveParticipants(bool forParty)
     {
@@ -616,7 +709,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// MAIN.EXE fcn.0004ef8b (school-6 spell resolver). The original engine spends each
     /// AP point as one attack/cast attempt, stopping once the attempt lands.
     /// </summary>
-    void TakeTurn(ICombatParticipant attacker, bool forParty)
+    async AlbionTask TakeTurn(ICombatParticipant attacker, bool forParty)
     {
         // Monster turns: weighted-random action pick, RE'd from MAIN.EXE (docs/re/RE_COMBAT.md
         // "Punch-list RE" item 4). Setup grants every monster Melee|Ranged and adds Magic
@@ -636,7 +729,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         }
         if (outcome == MonsterAi.StatusOutcome.InsaneRandomAct)
         {
-            InsaneTurn(attacker);
+            await InsaneTurn(attacker);
             return;
         }
 
@@ -702,6 +795,14 @@ public class Battle : GameComponent, IReadOnlyBattle
                 Info($"[Combat] {attacker.SheetId}'s cast is cancelled (Irritated)");
                 return;
             }
+            if (Assets.LoadSpell(pending.Spell)?.Class == SpellClass.DjiKas && attacker.SheetId.Type == AssetType.PartySheet)
+            {
+                // The magic of the Dji-Kas needs a Triifalai seed for every spell (action 0x17, MAIN.EXE 0x5ee70)
+                var hasSeed = await RaiseQueryA(new TriggerActionEvent(ActionType.Unk17, 255, AssetId.None, new PartyMemberId(AssetType.PartyMember, attacker.SheetId.Id)));
+                if (Exchange == null || _combatEnded || !hasSeed)
+                    return;
+            }
+
             CastQueuedSpell(attacker, pending.Spell, chosenTile);
             return;
         }
@@ -712,7 +813,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             return;
         }
 
-        ResolveAttackAction(attacker, forParty, chosenTile);
+        await ResolveAttackAction(attacker, forParty, chosenTile);
     }
 
     /// <summary>
@@ -724,7 +825,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// when the target dies (snd 453 in the original), the ammo reserve empties (454) or
     /// the weapon breaks — NOT on a successful hit.
     /// </summary>
-    void ResolveAttackAction(ICombatParticipant attacker, bool forParty, int chosenTile)
+    async AlbionTask ResolveAttackAction(ICombatParticipant attacker, bool forParty, int chosenTile)
     {
         bool ranged = RangedUsable(attacker);
         ICombatParticipant target = null;
@@ -741,7 +842,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             // Melee reach: the target must be Chebyshev-adjacent (fcn.0004d512).
             if (target != null && !IsAdjacent(attacker, target))
                 target = null;
-            target ??= AdjacentEnemy(attacker);
+            target ??= forParty ? AdjacentEnemy(attacker) : ChooseTarget(attacker, x => IsAdjacent(attacker, x));
 
             if (target == null)
             {
@@ -753,7 +854,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         }
         else
         {
-            target ??= LiveParticipants(forParty: !forParty).FirstOrDefault();
+            target ??= forParty ? LiveParticipants(forParty: false).FirstOrDefault() : ChooseTarget(attacker, _ => true);
             if (target == null)
                 return;
         }
@@ -766,6 +867,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             strikes <<= 1;
 
         int ammoReserve = ranged ? CountAmmo(attacker) : int.MaxValue;
+        int missile = ranged ? GetMissile(attacker) : -1;
         for (int strike = 0; strike < strikes; strike++)
         {
             if (LifePoints(target) <= 0)
@@ -780,11 +882,12 @@ public class Battle : GameComponent, IReadOnlyBattle
                     ShowCombatMessage(Base.SystemText.CombatMsg_XHasUsedUpHisAmmunition, attacker);
                     return;
                 }
+                missile = GetMissile(attacker); // Before the last round is gone
                 ConsumeAmmo(attacker); // consumed BEFORE the to-hit roll — misses burn ammo
                 ammoReserve--;
             }
 
-            ApplyMeleeAttack(attacker, target);
+            await ApplyMeleeAttack(attacker, target, missile);
             if (Exchange == null || _combatEnded)
                 return;
         }
@@ -834,7 +937,7 @@ public class Battle : GameComponent, IReadOnlyBattle
     {
         int tile = TileOf(mover);
         if (tile < 0) return;
-        var enemy = LiveParticipants(forParty: !IsParty(mover)).FirstOrDefault();
+        var enemy = IsParty(mover) ? LiveParticipants(forParty: false).FirstOrDefault() : ChooseTarget(mover, _ => true); // 0x50833
         int targetCol = enemy != null ? TileOf(enemy) % SavedGame.CombatColumns : -1;
         GreedyStep(mover, towardRow: IsParty(mover) ? -1 : +1, targetCol);
     }
@@ -916,6 +1019,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         {
             _traps.Remove(toTile);
             Info($"[Combat] {mover.SheetId} triggers a trap on tile {toTile} for {trapDamage} damage");
+            ShowCombatMessage(Base.SystemText.CombatMsg_XTriggeredATrap, mover);
             ApplyDirectDamage(mover, trapDamage);
         }
     }
@@ -960,12 +1064,12 @@ public class Battle : GameComponent, IReadOnlyBattle
     /// occupied tiles of BOTH sides (the original spoofs the combatant's kind), ranged
     /// preferred when usable; melee picks among adjacent occupants of either side.
     /// </summary>
-    void InsaneTurn(ICombatParticipant p)
+    async AlbionTask InsaneTurn(ICombatParticipant p)
     {
         var rng = Resolve<IRandom>();
         bool moveFirst = rng.Generate(8) >= 4;
         if (moveFirst && TryInsaneMove(p, rng)) return;
-        if (TryInsaneAttack(p, rng)) return;
+        if (await TryInsaneAttack(p, rng)) return;
         if (!moveFirst) TryInsaneMove(p, rng);
     }
 
@@ -997,7 +1101,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         return true;
     }
 
-    bool TryInsaneAttack(ICombatParticipant p, IRandom rng)
+    async AlbionTask<bool> TryInsaneAttack(ICombatParticipant p, IRandom rng)
     {
         bool ranged = RangedUsable(p);
         var candidates = new List<ICombatParticipant>();
@@ -1011,7 +1115,7 @@ public class Battle : GameComponent, IReadOnlyBattle
 
         if (candidates.Count == 0)
             return false;
-        ApplyMeleeAttack(p, candidates[rng.Generate(candidates.Count)]);
+        await ApplyMeleeAttack(p, candidates[rng.Generate(candidates.Count)], ranged ? GetMissile(p) : -1);
         return true;
     }
 
@@ -1072,6 +1176,31 @@ public class Battle : GameComponent, IReadOnlyBattle
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// The kind of projectile that flies when the combatant shoots: it belongs to the ammunition if the weapon needs some,
+    /// or else to the weapon (MAIN.EXE 0x52b71).
+    /// </summary>
+    int GetMissile(ICombatParticipant p)
+    {
+        var slot = p?.Effective?.Inventory?.RightHand;
+        var weapon = slot?.Item.Type == AssetType.Item ? Assets.LoadItem(slot.Item) : null;
+        if (weapon == null)
+            return -1;
+        if (weapon.AmmoType == UAlbion.Formats.Assets.Inv.AmmunitionType.Intrinsic)
+            return weapon.AmmoAnim;
+
+        foreach (var s in p.Effective.Inventory.EnumerateAll())
+        {
+            if (s == null || s.Item.Type != AssetType.Item)
+                continue;
+            var item = Assets.LoadItem(s.Item);
+            if (item?.TypeId == UAlbion.Formats.Assets.Inv.ItemType.Ammo && item.AmmoType == weapon.AmmoType)
+                return item.AmmoAnim;
+        }
+
+        return weapon.AmmoAnim;
     }
 
     /// <summary>Total matching ammo available (equipped + backpack stacks) for the strike loop.</summary>
@@ -1167,6 +1296,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         {
             _traps.Remove(targetTile);
             Info($"[Combat] {mover.SheetId} triggers a trap on tile {targetTile} for {trapDamage} damage");
+            ShowCombatMessage(Base.SystemText.CombatMsg_XTriggeredATrap, mover);
             ApplyDirectDamage(mover, trapDamage);
         }
     }
@@ -1189,6 +1319,21 @@ public class Battle : GameComponent, IReadOnlyBattle
         return ReadVar(V.User.Debug.OneShotKill) ? Math.Max(amount, LifePoints(target)) : amount;
     }
 
+    // In the original four kinds of magic remove a monster without its loot: Fungification (MAIN.EXE 0xa04ea), Goddess' Wrath
+    // (0xa171f), the spells against demons (0xa1fda) and Kamulos' Gaze (0xa929b). They call 0x4e247 and skip 0x4e124, the loot.
+    // Whoever killed Kamulos like that lost the High Knowledge and could not finish the game. An option brings it back.
+    bool _losesLoot;
+
+    void KillByMagic(ICombatParticipant target, int amount)
+    {
+        _losesLoot = !ReadVar(V.Game.Bugfixes.MagicKeepsLoot);
+        try { ApplyDirectDamage(target, amount); }
+        finally { _losesLoot = false; }
+    }
+
+    Action<ICombatParticipant, int> DamageOf(SpellId spell) =>
+        spell == (SpellId)Base.Spell.Fungification ? KillByMagic : ApplyDirectDamage;
+
     void ApplyDirectDamage(ICombatParticipant target, int amount)
     {
         if (target == null)
@@ -1206,8 +1351,10 @@ public class Battle : GameComponent, IReadOnlyBattle
         if (targetId != null)
             Raise(new DataChangeEvent(targetId.Value, ChangeProperty.Health, NumericOperation.SubtractAmount, clamped));
 
+        WakeUp(target);
         Info($"[Combat] {target.SheetId} takes {clamped} damage (HP {next})");
         Raise(new CombatHitEvent(TileOf(target), clamped, next == 0, false));
+        ShowDamageMessage(target, clamped);
         if (next == 0)
             RemoveMonsterCorpse(target);
     }
@@ -1227,6 +1374,8 @@ public class Battle : GameComponent, IReadOnlyBattle
             Raise(new DataChangeEvent(targetId.Value, ChangeProperty.Health, NumericOperation.AddAmount, clamped));
 
         Raise(new CombatHitEvent(TileOf(target), clamped, false, true));
+        if (IsParty(target))
+            Raise(new CombatPortraitEvent(target.SheetId, clamped, true));
     }
 
     /// <summary>
@@ -1244,7 +1393,7 @@ public class Battle : GameComponent, IReadOnlyBattle
         // environment + OFFENSIVE targets only (0x38 — monsters never self-buff);
         // the pick is UNIFORM RANDOM over the candidates (fcn.00050360).
         int sp = SpellPoints(caster);
-        var candidates = new List<SpellId>();
+        var candidates = new List<(SpellId Id, UAlbion.Formats.Assets.SpellTargets Targets)>();
         foreach (var spellId in spells)
         {
             var spell = Assets.LoadSpell(spellId);
@@ -1258,19 +1407,135 @@ public class Battle : GameComponent, IReadOnlyBattle
                 | UAlbion.Formats.Assets.SpellTargets.AllMonsters;
             if ((spell.Targets & offensive) == 0)
                 continue;
-            candidates.Add(spellId);
+            candidates.Add((spellId, spell.Targets));
         }
 
         if (candidates.Count == 0)
             return false;
 
-        var target = LiveParticipants(forParty: !IsParty(caster)).FirstOrDefault();
-        if (target == null)
-            return false;
+        // Monsters that are after somebody special prefer the spells that can be aimed at one person or a row (0x4ff20)
+        var victim = GetPersistentTarget(caster);
+        if (victim != null)
+        {
+            var aimed = candidates.Where(x => (x.Targets & UAlbion.Formats.Assets.SpellTargets.OneMonster) != 0).ToList();
+            if (aimed.Count == 0)
+                aimed = candidates.Where(x => (x.Targets & UAlbion.Formats.Assets.SpellTargets.RowOfMonsters) != 0).ToList();
+            if (aimed.Count > 0)
+                candidates = aimed;
+        }
 
         var rng = Resolve<IRandom>();
-        CastQueuedSpell(caster, candidates[rng.Generate(candidates.Count)], TileOf(target));
+        var (chosen, targets) = candidates[rng.Generate(candidates.Count)];
+        int tile;
+        if (victim == null && (targets & UAlbion.Formats.Assets.SpellTargets.RowOfMonsters) != 0)
+        {
+            // The row with more people in it, or the last one if there is no difference (0x50091)
+            int CountRow(int row) => LiveParticipants(forParty: true).Count(x => TileOf(x) / SavedGame.CombatColumns == row);
+            int row = CountRow(3) > CountRow(4) ? 3 : 4;
+            tile = row * SavedGame.CombatColumns;
+        }
+        else
+        {
+            victim ??= ChooseTarget(caster, _ => true);
+            tile = TileOf(victim);
+        }
+
+        if (tile < 0)
+            return false;
+
+        CastQueuedSpell(caster, chosen, tile);
         return true;
+    }
+
+    // Two kinds of monsters choose their victim and keep attacking the same one until it is gone, all the others attack
+    // somebody at random (behaviour table at 0x13e1f0, 0x4fbe1)
+    const int AttacksTheWeakest = 3; // 0x51717
+    const int AvoidsTheHero = 9; // 0x517e5
+    readonly Dictionary<ICombatParticipant, ICombatParticipant> _persistentTargets = [];
+
+    ICombatParticipant GetPersistentTarget(ICombatParticipant monster)
+    {
+        if (_persistentTargets.TryGetValue(monster, out var current) && LifePoints(current) > 0 && TileOf(current) >= 0)
+            return current;
+
+        _persistentTargets.Remove(monster);
+        var enemies = LiveParticipants(forParty: true).ToList();
+        switch (monster.Effective?.UnkownC ?? 0)
+        {
+            case AttacksTheWeakest:
+                current = enemies.MinBy(LifePoints);
+                break;
+            case AvoidsTheHero:
+                enemies.RemoveAll(x => x.SheetId == (SheetId)Base.PartySheet.Tom);
+                current = enemies.Count > 0 ? enemies[Resolve<IRandom>().Generate(enemies.Count)] : null;
+                break;
+            default: return null;
+        }
+
+        if (current != null)
+            _persistentTargets[monster] = current;
+        return current;
+    }
+
+    ICombatParticipant ChooseTarget(ICombatParticipant monster, Func<ICombatParticipant, bool> isPossible)
+    {
+        var victim = GetPersistentTarget(monster);
+        if (victim != null && isPossible(victim))
+            return victim;
+
+        var enemies = LiveParticipants(forParty: true).Where(isPossible).ToList();
+        return enemies.Count > 0 ? enemies[Resolve<IRandom>().Generate(enemies.Count)] : null;
+    }
+
+    // Some monsters infect their victim with every tenth hit (0x518c7, 0x51910, 0x51991)
+    void InfectVictim(ICombatParticipant attacker, ICombatParticipant victim)
+    {
+        if (IsParty(attacker) || LifePoints(victim) <= 0)
+            return;
+
+        UAlbion.Formats.Assets.Sheets.PlayerCondition[] conditions = (attacker.Effective?.UnkownC ?? 0) switch
+        {
+            4 => [UAlbion.Formats.Assets.Sheets.PlayerCondition.Panicking],
+            5 => [UAlbion.Formats.Assets.Sheets.PlayerCondition.Panicking, UAlbion.Formats.Assets.Sheets.PlayerCondition.Poisoned],
+            6 => [UAlbion.Formats.Assets.Sheets.PlayerCondition.Ill, UAlbion.Formats.Assets.Sheets.PlayerCondition.Insane, UAlbion.Formats.Assets.Sheets.PlayerCondition.Poisoned],
+            _ => null
+        };
+
+        var rng = Resolve<IRandom>();
+        if (conditions != null && rng.Generate(100) < 10)
+            ApplyCondition(victim, conditions[rng.Generate(conditions.Length)]);
+    }
+
+    // Damage wakes people up (0x4df1e)
+    void WakeUp(ICombatParticipant p)
+    {
+        if ((Conditions(p) & UAlbion.Formats.Assets.Sheets.PlayerConditions.Asleep) == 0)
+            return;
+
+        var target = TryToTarget(p);
+        if (target != null)
+            Raise(new ChangeStatusEvent(target.Value, UAlbion.Formats.Assets.Sheets.PlayerCondition.Asleep, NumericOperation.SubtractAmount, 1));
+        if (_liveConditions.TryGetValue(p, out var conditions))
+            _liveConditions[p] = conditions & ~UAlbion.Formats.Assets.Sheets.PlayerConditions.Asleep;
+    }
+
+    // Whoever is unconscious after a turn is taken from the battlefield (0x4b2ed)
+    List<ICombatParticipant> RemoveUnconscious()
+    {
+        var fallen = new List<ICombatParticipant>();
+        foreach (var p in _mobs)
+        {
+            int tile = TileOf(p);
+            if (!IsParty(p) || LifePoints(p) > 0 || tile < 0)
+                continue;
+
+            _tiles[tile] = null;
+            _removed.Add(p);
+            _pendingActions.Remove(p.SheetId);
+            fallen.Add(p);
+        }
+
+        return fallen;
     }
 
     /// <summary>
@@ -1332,7 +1597,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             MasteryMultiplier = m,
             Random = max => rng.Generate(max),
             RaiseEvent = Raise,
-            ApplyDamage = ApplyDirectDamage,
+            ApplyDamage = DamageOf(spellId),
             ApplyHeal = ApplyDirectHeal,
             PlaceTrap = (tile, damage) => _traps[tile] = damage,
             RemoveTrap = tile => _traps.Remove(tile),
@@ -1343,13 +1608,14 @@ public class Battle : GameComponent, IReadOnlyBattle
             GetActiveSpellPct = LookupActiveSpellPct,
             // Instant kill = LP wipe through the normal damage path so death / corpse /
             // XP-pool handling resolve identically (the original's fcn.0004e247).
-            InstantKill = p => ApplyDirectDamage(p, Math.Max(1, LifePoints(p))),
+            InstantKill = p => KillByMagic(p, Math.Max(1, LifePoints(p))),
             SoulRise = p => Raise(new CombatSoulRiseEvent(TileOf(p))), // banish dissolve VFX
             ApplyCondition = (p, c) => ApplyCondition(p, c), // status debuffs land on monsters too
             GetConditions = Conditions // includes the transient monster-condition shadow
         };
 
         // Cast VISUAL (RE docs/re/RE_SPELLANIM.md): orb / projectile / impact over the recipient tiles.
+        ShowCombatMessage(Base.SystemText.Magic_XCastsX, null, null, default, caster.Effective, GetSpellName(spellId, spell));
         RaiseSpellCastVisual(caster, spellId, recipients);
 
         var outcome = SpellCastOutcome.Failed;
@@ -1367,6 +1633,8 @@ public class Battle : GameComponent, IReadOnlyBattle
                 // whole area cast refunds SP. Outcome stays Failed only when EVERY recipient failed.
                 if (result == SpellCastOutcome.Hit || (result == SpellCastOutcome.Resisted && outcome != SpellCastOutcome.Hit))
                     outcome = result;
+                if (result == SpellCastOutcome.Resisted)
+                    ShowCombatMessage(Base.SystemText.Magic_XManagedToCompletelyDeflectTheSpell, null, null, default, recipient.Effective); // 0x602ce
                 if (Exchange == null || _combatEnded)
                     return; // an area kill may have ended the battle mid-loop
             }
@@ -1471,7 +1739,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             {
                 int row = targetTile >= 0
                     ? targetTile / SavedGame.CombatColumns
-                    : TileOf(LiveParticipants(forParty: !IsParty(caster)).FirstOrDefault());
+                    : TileOf(LiveParticipants(forParty: !IsParty(caster)).FirstOrDefault()) / SavedGame.CombatColumns;
                 if (row >= 0)
                     foreach (var p in EnumerateTilesRowMajor(enemyOf: caster))
                         if (TileOf(p) / SavedGame.CombatColumns == row)
@@ -1487,10 +1755,12 @@ public class Battle : GameComponent, IReadOnlyBattle
             default: // SpellArea.SingleTarget
             {
                 var single = targetTile >= 0 && targetTile < _tiles.Length ? _tiles[targetTile] : null;
+                if ((single == null || LifePoints(single) <= 0) && targetTile >= 0 && (targets & (UAlbion.Formats.Assets.SpellTargets.Party | UAlbion.Formats.Assets.SpellTargets.OneMonster)) != 0)
+                    break; // The target has moved or died in the meantime, so the spell doesn't hit anybody (MAIN.EXE 0x5fd08)
+
                 if (single == null || LifePoints(single) <= 0)
                 {
-                    // Empty / dead tile picked: monster-targeting spells retarget the
-                    // nearest live enemy (like melee); party-targeting ones self-cast.
+                    // No tile was given, e.g. by a script
                     single = SpellTargeting.IsOffensive(targets)
                         ? LiveParticipants(forParty: !IsParty(caster)).FirstOrDefault() ?? caster
                         : caster;
@@ -1547,7 +1817,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             MasteryMultiplier = 50,
             Random = max => rng.Generate(max),
             RaiseEvent = Raise,
-            ApplyDamage = ApplyDirectDamage,
+            ApplyDamage = DamageOf(pending.Spell),
             ApplyHeal = ApplyDirectHeal,
             PlaceTrap = (tile, damage) => _traps[tile] = damage,
             RemoveTrap = tile => _traps.Remove(tile),
@@ -1556,7 +1826,7 @@ public class Battle : GameComponent, IReadOnlyBattle
             HoursAwake = () => TryResolve<IGameState>()?.HoursSinceResting ?? 0,
             ModifySp = ModifySpellPoints,
             GetActiveSpellPct = LookupActiveSpellPct,
-            InstantKill = p => ApplyDirectDamage(p, Math.Max(1, LifePoints(p))),
+            InstantKill = p => KillByMagic(p, Math.Max(1, LifePoints(p))),
             SoulRise = p => Raise(new CombatSoulRiseEvent(TileOf(p))),
             // CMB-03: item casts need the same condition hooks as spellbook casts, otherwise
             // InflictStatusEffect falls back to the PartySheet-only event path and silently
@@ -1565,6 +1835,11 @@ public class Battle : GameComponent, IReadOnlyBattle
             GetConditions = Conditions
         };
 
+        ShowCombatMessage(
+            Base.SystemText.Magic_XCastsXWithX, null, null, default,
+            user.Effective,
+            GetSpellName(pending.Spell, spell),
+            Assets.LoadStringSafe(Assets.LoadItem(pending.Item).Name));
         RaiseSpellCastVisual(user, pending.Spell, recipients);
 
         var outcome = SpellCastOutcome.Failed;
@@ -1581,6 +1856,8 @@ public class Battle : GameComponent, IReadOnlyBattle
                 // so one no-op recipient can't turn a landed area cast into a free one.
                 if (result == SpellCastOutcome.Hit || (result == SpellCastOutcome.Resisted && outcome != SpellCastOutcome.Hit))
                     outcome = result;
+                if (result == SpellCastOutcome.Resisted)
+                    ShowCombatMessage(Base.SystemText.Magic_XManagedToCompletelyDeflectTheSpell, null, null, default, recipient.Effective); // 0x602ce
                 if (Exchange == null || _combatEnded)
                     return; // an area kill may have ended the battle mid-loop
             }
@@ -1633,13 +1910,16 @@ public class Battle : GameComponent, IReadOnlyBattle
             _liveConditions.TryGetValue(p, out var cur);
             _liveConditions[p] = cur | flag;
         }
+
+        if (IsParty(p) && LifePoints(p) > 0) // Nothing is said about monsters (MAIN.EXE 0x36413)
+            ShowCombatMessage((Base.SystemText)((int)Base.SystemText.Condition_XIsUnconscious + (int)condition), p);
         return true;
     }
 
     bool CanAct(ICombatParticipant p)
     {
         var conds = Conditions(p);
-        // UnconsciousMask = Unconscious | Poisoned | Asleep — none of these can act.
+        // UnconsciousMask = Unconscious | Asleep — none of these can act.
         if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.UnconsciousMask) != 0)
             return false;
         if ((conds & UAlbion.Formats.Assets.Sheets.PlayerConditions.Paralysed) != 0)
@@ -1752,11 +2032,21 @@ public class Battle : GameComponent, IReadOnlyBattle
         return Assets.LoadItem(slot.Item)?.TypeId == UAlbion.Formats.Assets.Inv.ItemType.LongRangeWeapon;
     }
 
-    void ApplyMeleeAttack(ICombatParticipant attacker, ICombatParticipant defender)
+    async AlbionTask ApplyMeleeAttack(ICombatParticipant attacker, ICombatParticipant defender, int missile)
     {
         var a = attacker?.Effective?.Combat;
         var d = defender?.Effective?.Combat;
         if (a == null || d == null || d.LifePoints == null)
+            return;
+
+        // The order of MAIN.EXE 0x4eac1 and 0x4f057: the attack is shown and then named, and the result follows. Each
+        // animation is over before the next step begins.
+        await RaiseA(new CombatStrikeEvent(TileOf(attacker), TileOf(defender), missile));
+        if (Exchange == null || _combatEnded)
+            return;
+        ShowAttackMessage(attacker, defender);
+        await ShowQueuedMessages();
+        if (Exchange == null || _combatEnded)
             return;
 
         var rng = Resolve<IRandom>();
@@ -1782,6 +2072,8 @@ public class Battle : GameComponent, IReadOnlyBattle
                 ("defender", defender.SheetId),
                 ("skill", weaponSkill));
             Raise(new CombatHitEvent(TileOf(defender), 0, false, false)); // miss — shows "0"
+            ShowCombatMessage(Base.SystemText.CombatMsg_XMissesHisVictim, attacker, defender);
+            await ShowQueuedMessages();
             return;
         }
 
@@ -1802,6 +2094,10 @@ public class Battle : GameComponent, IReadOnlyBattle
         {
             crit = true;
             adjusted = Math.Max(1, LifePoints(defender));
+            ShowCombatMessage(Base.SystemText.CombatMsg_XMakesCriticalHit, attacker, defender);
+            await ShowQueuedMessages();
+            if (Exchange == null || _combatEnded)
+                return;
         }
         else
         {
@@ -1838,6 +2134,8 @@ public class Battle : GameComponent, IReadOnlyBattle
                     ("varied_atk", variedAtk),
                     ("varied_def", variedDef));
                 Raise(new CombatHitEvent(TileOf(defender), 0, false, false)); // absorbed — shows "0"
+                ShowCombatMessage(Base.SystemText.CombatMsg_NoDamageDone, attacker, defender);
+                await ShowQueuedMessages();
                 return;
             }
         }
@@ -1846,6 +2144,12 @@ public class Battle : GameComponent, IReadOnlyBattle
         int baseDamage = adjusted;
 
         var amount = (ushort)Math.Min(ushort.MaxValue, adjusted);
+
+        // The victim recoils under the splash before the sound and the message (MAIN.EXE 0x4dec9)
+        await RaiseA(new CombatImpactEvent(TileOf(defender), amount));
+        if (Exchange == null || _combatEnded)
+            return;
+
         var current = LifePoints(defender);
         var next = Math.Max(0, current - amount);
         _liveHp[defender] = next;
@@ -1858,10 +2162,9 @@ public class Battle : GameComponent, IReadOnlyBattle
         if (target != null)
             Raise(new DataChangeEvent(target.Value, ChangeProperty.Health, NumericOperation.SubtractAmount, amount));
 
+        WakeUp(defender);
         Info($"{attacker.SheetId} hits {defender.SheetId} for {amount} damage (HP {next}/{d.LifePoints.Max})");
         Raise(new CombatHitEvent(TileOf(defender), amount, next == 0, false));
-        if (next == 0)
-            RemoveMonsterCorpse(defender);
 
         TraceLog.Emit("attack_hit",
             ("attacker", attacker.SheetId),
@@ -1873,6 +2176,22 @@ public class Battle : GameComponent, IReadOnlyBattle
             ("damage",   amount),
             ("hp",       next),
             ("max",      d.LifePoints.Max));
+
+        ShowDamageMessage(defender, amount);
+        await ShowQueuedMessages();
+        if (Exchange == null || _combatEnded)
+            return;
+
+        if (next == 0)
+        {
+            var death = RaiseA(new CombatDeathEvent(TileOf(defender)));
+            RemoveMonsterCorpse(defender);
+            await death;
+            if (Exchange == null || _combatEnded)
+                return;
+        }
+
+        InfectVictim(attacker, defender);
 
         // Post-strike final-boss surrender check (the WIN condition). Covers melee + ranged since
         // both route through here.
@@ -1901,8 +2220,7 @@ public class Battle : GameComponent, IReadOnlyBattle
 
         Info($"[Combat] {attacker.SheetId} requests surrender ({conscious}/{partySize} conscious) — party wins");
         TraceLog.Emit("boss_surrender", ("boss", attacker.SheetId), ("conscious", conscious), ("partySize", partySize));
-        Raise(new EndCombatEvent(CombatResult.Surrender));
-        HandleCombatEnd(CombatResult.Surrender); // Raise() skips own handlers
+        _isSurrendering = true; // After the turn, the others say something about the fallen first
     }
 
     /// <summary>

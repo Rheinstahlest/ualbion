@@ -77,8 +77,6 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
         On<TriggerRenderDocEvent>(_ => _renderDoc?.TriggerCapture());
         On<SetBackendEvent>(e => _newBackend = e.Value);
         On<GarbageCollectionEvent>(_ => GC.Collect());
-        // On<RecreateWindowEvent>(e => { _recreateWindow = true; _newBackend = Device.BackendType; });
-        // Raise(new EngineFlagEvent(e.Value ? FlagOperation.Set : FlagOperation.Clear, EngineFlags.VSync));
     }
 
     protected override void Subscribed()
@@ -139,10 +137,13 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
         while (!_done && _newBackend == null)
         {
             var flags = ReadVar(V.Core.User.EngineFlags);
-            var deltaSeconds =
-                (flags & EngineFlags.FixedTimeStep) != 0
-                ? 1 / 60.0f
-                : frameCounter.StartFrame();
+
+            // IMMER die echte verstrichene Zeit nutzen.
+            var deltaSeconds = frameCounter.StartFrame();
+
+            // CLAMP: Darf 0.1s nicht überschreiten, um Skript-Asynchronität zu verhindern.
+            if (deltaSeconds > 0.1)
+                deltaSeconds = 0.1;
 
             _frameTimeAverager.AddTime(deltaSeconds);
 
@@ -153,9 +154,6 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
             using (PerfTracker.FrameEvent("Processing window events"))
                 _windowHolder.PumpEvents(deltaSeconds);
 
-            // The window may have closed during event pumping (X button / Alt+F4), which
-            // sets _done via WindowClosedEvent. Rendering this frame would present to a
-            // lost surface (Vulkan: "The Swapchain's underlying surface has been lost").
             if (_done)
                 break;
 
@@ -171,7 +169,7 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
 
             if ((flags & EngineFlags.SuppressLayout) == 0)
                 using (PerfTracker.FrameEvent("Calculating UI layout"))
-                     Raise(layoutEvent);
+                    Raise(layoutEvent);
 
             if (_active)
             {
@@ -181,10 +179,6 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
                 if (Device.SyncToVerticalBlank != ((flags & EngineFlags.VSync) != 0))
                     Device.SyncToVerticalBlank = (flags & EngineFlags.VSync) != 0;
 
-                // Pre-swap hook: at this point the swapchain back buffer contains the frame
-                // that's about to be presented. Subscribers may capture it (screenshots etc.).
-                // After SwapBuffers the back buffer rotates and reads would give the previous
-                // frame, so this is the only safe point for in-frame capture.
                 Raise(PreSwapBuffersEvent.Instance);
 
                 using (PerfTracker.FrameEvent("Swap buffers"))
@@ -198,9 +192,6 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
 
             if (StartupOnly)
                 _done = true;
-
-            //Console.WriteLine($"Frame {frameCounter.FrameCount} complete, press Enter to continue");
-            //Console.ReadLine();
         }
     }
 
@@ -231,11 +222,6 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
             Debug = true
 #endif
         };
-
-        // Currently this field only exists in my local build of veldrid, so set it via reflection.
-        // var singleThreadedProperty = typeof(GraphicsDeviceOptions).GetField("SingleThreaded");
-        // if (singleThreadedProperty != null)
-        //     singleThreadedProperty.SetValueDirect(__makeref(gdOptions), true);
 
         try
         {
@@ -284,7 +270,7 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
 
     public void RenderFrame(bool captureWithRenderDoc)
     {
-        if(_newBackend != null)
+        if (_newBackend != null)
             ChangeBackend(_newBackend.Value, Device?.BackendType);
         _newBackend = null;
 
@@ -294,32 +280,26 @@ public sealed class Engine : ServiceComponent<IVeldridEngine, IEngine>, IVeldrid
         RenderSystem?.Render(Device);
     }
 
-    /// <summary>
-    /// Capture the current swapchain colour attachment as an in-memory image. Used by the
-    /// HTTP harness's /screenshot endpoint for visual-regression diffs and ad-hoc debugging.
-    /// Must be called on the game thread (uses WaitForIdle internally).
-    /// </summary>
-    public unsafe Image<Bgra32> CaptureSwapchain()
-    {
-        // Prefer reading from the offscreen render-mirror framebuffer (the harness's
-        // /screenshot relies on this). Falls back to the swapchain texture if no mirror
-        // exists — but that returns blank pixels on D3D11/Vulkan via CopyTexture, so it's
-        // only useful as a last resort.
-        var rm = TryResolve<IRenderManager>();
-        if (rm != null)
-        {
-            try
-            {
-                var mirror = rm.GetFramebuffer("fb_render");
-                if (mirror is SimpleFramebuffer sfb && sfb.Color?.DeviceTexture != null)
-                    return ReadTextureInner(sfb.Color.DeviceTexture);
-            }
-            catch { /* fall through */ }
-        }
+    public Image<Bgra32> CaptureSwapchain() => ReadTextureInner(ScreenTexture);
 
-        if (Device?.SwapchainFramebuffer == null) return null;
-        var target = Device.SwapchainFramebuffer.ColorTargets[0].Target;
-        return target == null ? null : ReadTextureInner(target);
+    public Texture ScreenTexture
+    {
+        get
+        {
+            var rm = TryResolve<IRenderManager>();
+            if (rm != null)
+            {
+                try
+                {
+                    var mirror = rm.GetFramebuffer("fb_render");
+                    if (mirror is SimpleFramebuffer sfb && sfb.Color?.DeviceTexture != null)
+                        return sfb.Color.DeviceTexture;
+                }
+                catch { /* fall through */ }
+            }
+
+            return Device?.SwapchainFramebuffer?.ColorTargets[0].Target;
+        }
     }
 
     public unsafe Image<Bgra32> ReadTexture2D(ITextureHolder textureHolder)

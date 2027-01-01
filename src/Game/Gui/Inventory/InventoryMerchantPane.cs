@@ -26,7 +26,7 @@ public class InventoryMerchantPane : UiElement
         var slotStack = new VerticalStacker(slotSpans);
         var slotHalfFrame = new ButtonFrame(slotStack) {Theme = ButtonTheme.InventoryOuterFrame, Padding = -1 };
         var header = new Header(Base.SystemText.Shop_Merchant);
-        var stack = new VerticalStacker(header, slotHalfFrame) { Greedy = false };
+        var stack = new VerticalStacker(new Spacing(0, 1), new FixedWidth(127, header), slotHalfFrame) { Greedy = false };
         AttachChild(stack);
     }
 }

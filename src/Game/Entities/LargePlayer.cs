@@ -32,6 +32,13 @@ public class LargePlayer : Component
         Update();
     }
 
+    /// <summary>Take the player and its sprite (which lives next to it in the scene) off the map</summary>
+    public void RemoveFromMap()
+    {
+        _sprite.Remove();
+        Remove();
+    }
+
     void Update()
     {
         var (pos, frame) = _positionFunc();

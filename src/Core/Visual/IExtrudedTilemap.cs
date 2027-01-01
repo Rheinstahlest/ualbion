@@ -20,6 +20,8 @@ public interface IExtrudedTilemap : IDisposable
     public Vector4 Fog { get; set; } // #39: x=start dist, y=end dist, z=enable, w=pad
     public Vector4 Shade { get; set; } // #33: x=bump strength (0=off)
     public float ObjectYScaling { get; set; }
+    public Vector3 Strengths { set; } // X = light, Y = shadows, Z = lowest brightness
+    public void SetFigures(ReadOnlySpan<Vector4> figures); // Shadows below people and things: x, z, radius, strength
     int TileCount { get; set; }
     CompositedTexture DayWalls { get; }
     CompositedTexture DayFloors { get; }

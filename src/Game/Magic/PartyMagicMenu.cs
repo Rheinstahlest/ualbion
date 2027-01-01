@@ -48,7 +48,13 @@ public class PartyMagicMenu : GameComponent
     {
         On<ShowMagicMenuEvent>(e => ShowSpells(e.MemberId));
         On<ShowMagicTargetMenuEvent>(ShowTargetMenu);
-        On<CastPartySpellEvent>(e => CastInner(e.MemberId, e.SpellId, e.TargetId, null));
+        OnAsync<CastPartySpellEvent>(async e =>
+        {
+            // The magic of the Dji-Kas needs a Triifalai seed for every spell (action 0x2D, MAIN.EXE 0x5ebf0)
+            if (Assets.LoadSpell(e.SpellId)?.Class != SpellClass.DjiKas
+                || await RaiseQueryA(new TriggerActionEvent(ActionType.Unk2D, 255, AssetId.None, e.MemberId)))
+                CastInner(e.MemberId, e.SpellId, e.TargetId, null);
+        });
         On<CastPartyItemSpellEvent>(e => CastInner(e.MemberId, e.SpellId, e.TargetId, e.ItemSlot));
         On<UAlbion.Game.Events.ShowTeleporterMenuEvent>(_ => ShowTeleporterMenu());
     }
@@ -241,7 +247,7 @@ public class PartyMagicMenu : GameComponent
             Raise(new UAlbion.Game.Events.Inventory.ConsumeItemSlotChargeEvent(itemSlot.Value));
             if (outcome != SpellCastOutcome.Failed)
                 foreach (var sample in CombatAudio.GetCastSamples(spellId))
-                    Raise(new SoundEffectEvent(sample, 100, 0, 0, 0, SoundMode.GlobalOneShot));
+                    Raise(new SoundEffectEvent(sample, 0, 100, 0, 0, SoundMode.GlobalOneShot));
             return;
         }
 
@@ -273,7 +279,7 @@ public class PartyMagicMenu : GameComponent
 
         // Cast SFX — same RE'd per-spell sample table the combat path uses.
         foreach (var sample in CombatAudio.GetCastSamples(spellId))
-            Raise(new SoundEffectEvent(sample, 100, 0, 0, 0, SoundMode.GlobalOneShot));
+            Raise(new SoundEffectEvent(sample, 0, 100, 0, 0, SoundMode.GlobalOneShot));
     }
 
     void ChangeHealth(ICombatParticipant p, int amount, NumericOperation op)

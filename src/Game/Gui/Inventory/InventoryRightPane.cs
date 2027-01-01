@@ -16,7 +16,7 @@ public class InventoryRightPane : UiElement
     const int InventoryHeight = 6;
 
 #pragma warning disable CA1506 // '.ctor' is coupled with '41' different types from '15' different namespaces. Rewrite or refactor the code to decrease its class coupling below '41'.
-    public InventoryRightPane(PartyMemberId activeCharacter, bool showTotalPartyGold, MerchantId activeMerchant = default)
+    public InventoryRightPane(PartyMemberId activeCharacter, bool showTotalPartyGold, Base.SystemText exitText, MerchantId activeMerchant = default)
     {
         var header = new Header(Base.SystemText.Inv_Backpack);
 
@@ -34,33 +34,28 @@ public class InventoryRightPane : UiElement
         }
 
         var slotStack = new VerticalStacker(slotSpans);
-        var slotHalfFrame = new ButtonFrame(slotStack) {Theme = ButtonTheme.InventoryOuterFrame, Padding = -1 };
+        var slotFrame = new ButtonFrame(slotStack) { State = ButtonState.Pressed, Padding = -1 };
 
-        HorizontalStacker moneyAndFoodStacker;
+        // Positions like in the original
+        var stack = new FixedPositionStacker()
+            .Add(header, 1, 1, 69, 9)
+            .Add(slotFrame, 0, 12, 70, 128);
+
+        int exitY = 170;
         if (showTotalPartyGold)
         {
             // Built lazily: services can't be resolved from a constructor (not attached
             // yet) — this crashed every merchant screen with an NRE.
-            moneyAndFoodStacker = new HorizontalStacker(new PartyGoldSummary());
+            stack.Add(new PartyGoldSummary(), 1, 141);
+            exitY = 175;
         }
         else
         {
-            var goldButton = new LogicalInventorySlot(new InventorySlotId(activeCharacter, ItemSlotId.Gold));
-            var foodButton = new LogicalInventorySlot(new InventorySlotId(activeCharacter, ItemSlotId.Rations));
-            moneyAndFoodStacker = new HorizontalStacker(goldButton, foodButton);
+            stack.Add(new LogicalInventorySlot(new InventorySlotId(activeCharacter, ItemSlotId.Gold)), 0, 141, 35, 20);
+            stack.Add(new LogicalInventorySlot(new InventorySlotId(activeCharacter, ItemSlotId.Rations)), 35, 141, 35, 20);
         }
 
-        var stack = new FixedWidth(77, new VerticalStacker(
-            new Spacing(0, 1),
-            new Greedy(header),
-            new Spacing(0, 1),
-            slotHalfFrame,
-            new Spacing(0, 2),
-            moneyAndFoodStacker,
-            new Spacing(0, 9),
-            new InventoryExitButton().OnClick(() => Raise(new InventoryCloseEvent()))
-        ) { Greedy = false });
-
+        stack.Add(new InventoryExitButton(exitText).OnClick(() => Raise(new InventoryCloseEvent())), 9, exitY);
         AttachChild(stack);
     }
 #pragma warning restore CA1506 // '.ctor' is coupled with '41' different types from '15' different namespaces. Rewrite or refactor the code to decrease its class coupling below '41'.
@@ -69,19 +64,26 @@ public class InventoryRightPane : UiElement
     /// subscription because it needs ITextFormatter / IParty from the exchange.</summary>
     sealed class PartyGoldSummary : UiElement
     {
+        int _version;
+
+        public PartyGoldSummary() => On<InventoryChangedEvent>(_ => _version++);
+
         protected override void Subscribed()
         {
             if (Children.Count > 0)
                 return;
 
             var tf = Resolve<ITextFormatter>();
-            int total = Resolve<IParty>().StatusBarOrder.Sum(x => x.Apparent.Inventory.Gold.Amount);
             AttachChild(new Button(
                     new VerticalStacker(
                         new Spacing(64, 0),
                         new UiSpriteElement(Base.CoreGfx.UiGold) { Flags = SpriteFlags.Highlight },
                         new UiText(tf.Format(Base.SystemText.Shop_GoldAll)),
-                        new SimpleText($"{total / 10}.{total % 10}")
+                        new UiText(new DynamicText(() =>
+                        {
+                            int total = Resolve<IParty>().TotalGold;
+                            return [new TextBlock($"{total / 10}.{total % 10}") { Alignment = TextAlignment.Center }];
+                        }, _ => _version))
                     ) { Greedy = false })
                 { IsPressed = true });
         }

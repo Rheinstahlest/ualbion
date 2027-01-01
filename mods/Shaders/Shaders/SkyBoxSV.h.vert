@@ -9,6 +9,14 @@ layout(set = 2, binding = 2) uniform _Uniform {
     float uPitch;
     float uVisibleProportion;
     float uYawScale;
+    float uTanHalfWidth;
+    float uTilesPerRadian;
+    float uTop;
+    float uInverseHeight;
+    float uColour;
+    float uUnused1;
+    float uUnused2;
+    float uUnused3;
 };
 
 // UAlbion.Core.Veldrid.Vertex2DTextured

@@ -95,6 +95,15 @@ public class LogicalMap3D : LogicalMap
         return (tileIndex, tile);
     }
 
+    /// <summary>
+    /// A wall blocks sight when its flags bit 0x04 is set (MAP_BlocksSight,
+    /// fcn.00012f4f) — the bit the remake names WriteOverlay; on the automap it means
+    /// "opaque". Out-of-map blocks. Tiles without walls are sight-open.
+    /// </summary>
+    public bool BlocksSight(int x, int y) =>
+        x < 0 || y < 0 || x >= Width || y >= Height ||
+        GetWall(x, y) is (> 0, { } wall) && (wall.Properties & Wall.WallFlags.WriteOverlay) != 0;
+
     public (byte, Wall) GetWall(int x, int y) => GetWall(Index(x, y));
     public (byte, Wall) GetWall(int index)
     {

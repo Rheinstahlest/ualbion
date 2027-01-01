@@ -18,6 +18,18 @@ public static class AlbionRenderSystemConstants
     public const string FB_Render      = "fb_render";
 
     // Render passes
+    public const string FB_World       = "fb_world"; // The world without the windows, only if there are effects
+    public const string FB_Glow1       = "fb_glow1"; // The glow of bright things, a quarter of the width and height
+    public const string FB_Glow2       = "fb_glow2";
+    public const string P_World        = "p_world";
+    public const string P_GlowBright   = "p_glow_bright"; // FB_World -> FB_Glow1
+    public const string P_GlowBlurX    = "p_glow_blur_x"; // FB_Glow1 -> FB_Glow2
+    public const string P_GlowBlurY    = "p_glow_blur_y"; // FB_Glow2 -> FB_Glow1
+    public const string S_GlowBright   = "s_glow_bright";
+    public const string S_GlowBlurX    = "s_glow_blur_x";
+    public const string S_GlowBlurY    = "s_glow_blur_y";
+    public const string P_Effects      = "p_effects"; // FB_World -> FB_Render
+    public const string S_Effects      = "s_effects";
     public const string P_Composite    = "p_composite"; // FB_Render -> FB_Screen
     public const string P_Debug        = "p_debug";
     public const string P_Game         = "p_game";

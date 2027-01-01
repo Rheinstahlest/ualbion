@@ -187,8 +187,43 @@ public sealed class ShaderCache(string shaderCachePath) : Component, IShaderCach
 
         vertexShaderDescription.ShaderBytes = GetBytes(backend, vertexCode);
         fragmentShaderDescription.ShaderBytes = GetBytes(backend, fragmentCode);
+        if (backend == GraphicsBackend.Direct3D11)
+        {
+            vertexShaderDescription.ShaderBytes = GetDirect3DCode(vertexPath, vertexShaderDescription, vertex.Name);
+            fragmentShaderDescription.ShaderBytes = GetDirect3DCode(fragmentPath, fragmentShaderDescription, fragment.Name);
+        }
 
         return new CacheEntry(vertexShaderDescription, fragmentShaderDescription, backend, vertex.Hash, fragment.Hash);
+    }
+
+    // Direct3D needs many seconds for the big shaders, so its result is kept. Veldrid takes it instead of the HLSL.
+    byte[] GetDirect3DCode(string hlslPath, ShaderDescription shader, string name)
+    {
+        var path = hlslPath + ".dxbc"; // name.hash.hlsl.dxbc, so it's removed together with the other files of an old version
+        try
+        {
+            if (_disk.FileExists(path))
+            {
+                var cached = _disk.ReadAllBytes(path);
+                if (HlslCompiler.IsValid(cached))
+                    return cached;
+            }
+
+            using (PerfTracker.InfrequentEvent($"Compiling {name} for Direct3D"))
+            {
+                var compiled = HlslCompiler.Compile(shader.ShaderBytes, shader.EntryPoint, shader.Stage == ShaderStages.Vertex);
+                if (compiled == null)
+                    return shader.ShaderBytes;
+
+                _disk.WriteAllBytes(path, compiled);
+                return compiled;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Warn($"The shader {name} can't be kept: {e.Message}");
+            return shader.ShaderBytes;
+        }
     }
 
     void RemoveOldFiles(string name, string goodHash)

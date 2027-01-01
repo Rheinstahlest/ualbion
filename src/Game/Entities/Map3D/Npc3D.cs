@@ -20,9 +20,10 @@ public class Npc3D : GameComponent
 {
     // 3D NPC walk speed, RE 5D (fcn.0004166c): step = Speed(30) × Δt ÷ 5 world units
     // per logic frame ≈ 360 units/s at the original's 20 Hz logic rate — about 0.7
-    // tiles/s on the standard 512-unit tiles (the party moves ~5.6× faster). At the
-    // remake's ~8 FastClock ticks/s that is ≈ 0.0875 tiles per tick.
-    const float TilesPerTick = 0.0875f;
+    // tiles/s on the standard 512-unit tiles (the party moves ~5.6× faster). The fast
+    // clock ticks 60 times per second, so that's 6 units per tick. It only applies to NPCs
+    // that wander or chase the party, the others follow their schedule (see NpcSchedule).
+    const float TilesPerTick = 6.0f / 512;
 
     readonly NpcState _state;
     readonly MapNpc _mapData;
@@ -41,7 +42,7 @@ public class Npc3D : GameComponent
     /// <summary>Continuous position in tile units (the visual glide position).</summary>
     internal Vector2 Position => _position;
 
-    public Npc3D(NpcState state, MapNpc mapData, TilemapRequest properties, int mapWidth, int mapHeight, byte npcNumber)
+    public Npc3D(NpcState state, MapNpc mapData, TilemapRequest properties, int mapWidth, int mapHeight, byte npcNumber, Func<int, int, bool> blocksSight)
     {
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _mapData = mapData ?? throw new ArgumentNullException(nameof(mapData));
@@ -49,25 +50,31 @@ public class Npc3D : GameComponent
         _mapWidth = mapWidth;
         _mapHeight = mapHeight;
         _npcNumber = npcNumber;
+        _blocksSight = blocksSight ?? throw new ArgumentNullException(nameof(blocksSight));
         _position = new Vector2(_state.X, _state.Y);
         _targetX = _state.X;
         _targetY = _state.Y;
         On<FastClockEvent>(_ => Update());
-        On<Combat.EndCombatEvent>(e =>
-        {
-            if (!_inContactCombat)
-                return;
-            _inContactCombat = false;
-            if (e.Result == Combat.CombatResult.Victory)
-                Raise(new UAlbion.Formats.ScriptEvents.NpcOffEvent(_npcNumber));
-            else
-                // Same re-arm as Npc2D: a fled fight with the chaser still adjacent must not
-                // re-raise the encounter on the next tick (inescapable loop) — the trigger
-                // resets once the party breaks contact.
-                _contactTriggered = true;
-        });
     }
 
+    /// <summary>Called by the map, returns true if these monsters have been defeated</summary>
+    internal bool OnCombatEnded(Combat.CombatResult result)
+    {
+        if (!_inContactCombat)
+            return false;
+
+        _inContactCombat = false;
+        if (result == Combat.CombatResult.Victory)
+            return true;
+
+        // Same re-arm as Npc2D: a fled fight with the chaser still adjacent must not
+        // re-raise the encounter on the next tick (inescapable loop) — the trigger
+        // resets once the party breaks contact.
+        _contactTriggered = true;
+        return false;
+    }
+
+    readonly Func<int, int, bool> _blocksSight;
     int _targetX;
     int _targetY;
 
@@ -93,18 +100,71 @@ public class Npc3D : GameComponent
         _parts.Add((obj, obj.InitialPosition - tileContribution));
     }
 
+    /// <summary>
+    /// "Attack!" has to be clicked away before the fight begins (MAIN.EXE 0x423be)
+    /// </summary>
+    async UAlbion.Api.Eventing.AlbionTask StartFight()
+    {
+        var formatter = Resolve<UAlbion.Game.Text.ITextFormatter>();
+        await RaiseA(new UAlbion.Game.Events.ShowMessageWindowEvent(formatter.Format(Base.SystemText.Misc_Attack)));
+        if (!IsSubscribed) // The map has been left in the meantime
+            return;
+
+        Raise(new UAlbion.Formats.MapEvents.EncounterEvent(
+            (UAlbion.Formats.Ids.MonsterGroupId)_state.Id,
+            UAlbion.Formats.Ids.CombatBackgroundId.None));
+    }
+
+    // For everybody who doesn't chase the party, e.g. the moving traps of the dungeons
+    void CheckTouch()
+    {
+        if (_state.Id.Type == UAlbion.Config.AssetType.MonsterGroup)
+        {
+            CheckMonsterContact();
+            return;
+        }
+
+        if (NpcTouch.GetEvent(_state) is not { } touch || TryResolve<IParty>()?.Leader?.GetPosition() is not { } leader)
+            return;
+
+        bool isTouching = (int)MathF.Floor(leader.X) == _state.X && (int)MathF.Floor(leader.Z) == _state.Y;
+        bool isNew = isTouching && !_contactTriggered;
+        _contactTriggered = isTouching;
+        if (isNew)
+            Raise(touch);
+    }
+
+    // Monsters that stand still attack too, the original doesn't look at how they move (MAIN.EXE 0x41360 calls 0x42237)
+    void CheckMonsterContact()
+    {
+        if ((TryResolve<IEventManager>()?.IsScriptRunning ?? false) || TryResolve<IParty>()?.Leader?.GetPosition() is not { } leader)
+            return;
+
+        int dx = Math.Abs((int)MathF.Floor(leader.X) - _state.X);
+        int dy = Math.Abs((int)MathF.Floor(leader.Z) - _state.Y);
+        if (Math.Max(dx, dy) > 1)
+            _contactTriggered = false;
+        else if (!_inContactCombat && !_contactTriggered)
+        {
+            _inContactCombat = true;
+            _ = StartFight();
+        }
+    }
+
     void Update()
     {
-        // Waypoint NPCs are schedule-driven: the target is always the current M-tick's
-        // waypoint (redirecting mid-step when the slot changes). Wanderers keep their
-        // in-flight target until they arrive, then occasionally pick an adjacent tile.
+        if (_state.MovementType != NpcMovement.ChaseParty)
+            CheckTouch();
+
+        // Waypoint NPCs are schedule-driven. Wanderers keep their in-flight target until
+        // they arrive, then occasionally pick an adjacent tile.
         if (_state.MovementType is NpcMovement.Waypoints or NpcMovement.Waypoints2)
         {
-            var (wx, wy) = GetWaypointTarget();
-            _targetX = wx;
-            _targetY = wy;
+            UpdateSchedule();
+            return;
         }
-        else if (_state.MovementType == NpcMovement.ChaseParty && AtTarget)
+
+        if (_state.MovementType == NpcMovement.ChaseParty && AtTarget)
         {
             var party = TryResolve<IParty>();
             var pos = party?.Leader?.GetPosition();
@@ -118,9 +178,8 @@ public class Npc3D : GameComponent
 
                 // Contact triggers (same/adjacent tile), mirroring Npc2D.MovementChaseParty:
                 // a chasing MONSTER group starts combat (victory removes it via npc_off); any
-                // other chaser fires its talk interaction — dialogue, event chain or map-text
-                // popup (city guards etc). Re-arms once the party moves away, so a body-blocked
-                // talker doesn't wedge the player in a doorway with no way to trigger it.
+                // other chaser fires its Normal trigger, see NpcTouch. Re-arms once the party
+                // moves away. Here a neighbouring tile is enough, because the bodies block each other.
                 bool inContact = Math.Max(dx, dy) <= 1;
                 if (!inContact)
                     _contactTriggered = false;
@@ -129,19 +188,13 @@ public class Npc3D : GameComponent
                     && _state.Id.Type == UAlbion.Config.AssetType.MonsterGroup)
                 {
                     _inContactCombat = true;
-                    Raise(new UAlbion.Formats.MapEvents.EncounterEvent(
-                        (UAlbion.Formats.Ids.MonsterGroupId)_state.Id,
-                        UAlbion.Formats.Ids.CombatBackgroundId.None));
+                    _ = StartFight();
                 }
                 else if (inContact && !_contactTriggered
-                    && _state.Id.Type != UAlbion.Config.AssetType.MonsterGroup)
+                    && NpcTouch.GetEvent(_state) is { } touch)
                 {
-                    var talk = SelectionHandler3D.BuildNpcInteraction(_state, TryResolve<UAlbion.Formats.IAssetManager>());
-                    if (talk != null)
-                    {
-                        _contactTriggered = true;
-                        Raise(talk);
-                    }
+                    _contactTriggered = true;
+                    Raise(touch);
                 }
                 else if (HasLineOfSight(px, py)) // 3D detection = Bresenham LOS, no distance cap (RE 5D fcn.00041c3c)
                 {
@@ -210,7 +263,20 @@ public class Npc3D : GameComponent
                 float curDist = (party - body).Length();
                 float nextDist = (party - (next + new Vector2(0.5f, 0.5f))).Length();
                 if (nextDist < 0.75f && nextDist < curDist)
+                {
+                    // The party came towards it and is on the tile where the monster wants to go. It never arrives there, so
+                    // it has to attack from here. Otherwise it would stand in the way without ever doing something.
+                    if (_state.Id.Type == UAlbion.Config.AssetType.MonsterGroup)
+                        CheckMonsterContact();
+                    else if (_state.MovementType == NpcMovement.ChaseParty && !_contactTriggered && NpcTouch.GetEvent(_state) is { } touch)
+                    {
+                        _contactTriggered = true;
+                        Raise(touch);
+                    }
+
+                    (_targetX, _targetY) = (_state.X, _state.Y);
                     return;
+                }
             }
 
             _position = next;
@@ -220,9 +286,47 @@ public class Npc3D : GameComponent
             return; // At target, nothing to update
         }
 
-        _state.X = (ushort)MathF.Round(_position.X);
-        _state.Y = (ushort)MathF.Round(_position.Y);
+        UpdateTile();
         SyncParts();
+    }
+
+    void UpdateSchedule()
+    {
+        var (slot, fraction) = NpcSchedule.GetSlot(Resolve<IGameState>());
+        _schedule ??= new NpcSchedule(_mapData, _state.MovementType == NpcMovement.Waypoints2, Resolve<IMapManager>().Current.MapData);
+        if (slot != _lastSlot)
+        {
+            if (!_schedule.TryGetStep(slot, out _from, out _to))
+                _from = _to = default; // Not on the map at the moment
+            _lastSlot = slot;
+        }
+
+        var position = Vector2.Lerp(new Vector2(_from.X, _from.Y), new Vector2(_to.X, _to.Y), fraction);
+        (_targetX, _targetY) = (_to.X, _to.Y);
+        if (position == _position)
+            return;
+
+        _position = position;
+        UpdateTile();
+        SyncParts();
+    }
+
+    NpcSchedule _schedule;
+    NpcWaypoint _from;
+    NpcWaypoint _to;
+    int _lastSlot = -1;
+
+    void UpdateTile()
+    {
+        var x = (ushort)MathF.Round(_position.X);
+        var y = (ushort)MathF.Round(_position.Y);
+        if (x == _state.X && y == _state.Y)
+            return;
+
+        _state.X = x;
+        _state.Y = y;
+        if (x != 0 || y != 0)
+            Raise(new NpcEnteredTileEvent(_npcNumber, x, y));
     }
 
     bool AtTarget => (new Vector2(_targetX, _targetY) - _position).Length() <= 0.01f;
@@ -251,16 +355,12 @@ public class Npc3D : GameComponent
 
     /// <summary>
     /// 3D chase detection (RE 5D, fcn.00041c3c): a Bresenham line from the NPC to the
-    /// party with NO distance cap; any sight-blocking wall (the automap's BlocksSight
-    /// flag — wall Properties bit 0x04, queried via the collision manager as a proxy)
-    /// breaks detection. On loss the original drops to wandering.
+    /// party with NO distance cap; any wall that blocks the sight (flag 0x04, the same as in the automap, MAIN.EXE 0x12f4f)
+    /// breaks detection. Not the same as a wall that blocks the way: monsters see through a portcullis and between pillars.
+    /// On loss the original drops to wandering.
     /// </summary>
     bool HasLineOfSight(int px, int py)
     {
-        var detector = TryResolve<ICollisionManager>();
-        if (detector == null)
-            return true;
-
         int x0 = _state.X, y0 = _state.Y, x1 = px, y1 = py;
         int dx = Math.Abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
         int dy = -Math.Abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
@@ -272,24 +372,11 @@ public class Npc3D : GameComponent
             int nx = x0, ny = y0;
             if (e2 >= dy) { err += dy; nx += sx; }
             if (e2 <= dx) { err += dx; ny += sy; }
-            if ((nx != x1 || ny != y1) && detector.IsOccupied(x0, y0, nx, ny))
+            if ((nx != x1 || ny != y1) && _blocksSight(nx, ny))
                 return false; // wall in the way
             x0 = nx; y0 = ny;
         }
         return true;
-    }
-
-    (int X, int Y) GetWaypointTarget()
-    {
-        if (_mapData.Waypoints == null || _mapData.Waypoints.Length == 0)
-            return (_targetX, _targetY);
-
-        var game = Resolve<IGameState>();
-        int index = game.MTicksToday;
-        if (index >= _mapData.Waypoints.Length)
-            index = 0;
-        var wp = _mapData.Waypoints[index];
-        return (wp.X, wp.Y);
     }
 
     void SyncParts()

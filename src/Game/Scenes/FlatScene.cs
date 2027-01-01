@@ -15,7 +15,7 @@ public class FlatScene : Container, IFlatScene
     public FlatScene() : base(nameof(SceneId.World2D))
     {
         Camera = AttachChild(new OrthographicCamera());
-        AttachChild(new CameraMotion2D(Camera));
+        AttachChild(new CameraMotion2D(Camera, true));
     }
 
     protected override void Subscribed() => Raise(new PushInputModeEvent(InputMode.World2D));

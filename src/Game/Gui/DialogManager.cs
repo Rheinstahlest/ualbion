@@ -1,4 +1,7 @@
-﻿using System;
+﻿using System.Collections.Generic;
+using UAlbion.Core;
+using UAlbion.Core.Events;
+using System;
 using System.Linq;
 using UAlbion.Api.Eventing;
 using UAlbion.Formats.Ids;
@@ -19,6 +22,8 @@ public class DialogManager  : ServiceComponent<IDialogManager>, IDialogManager
 
     int MaxLayer => Children.OfType<ModalDialog>().Select(x => (int?)x.Depth).Max() ?? 0;
 
+    public bool IsDialogOpen => Children.OfType<ModalDialog>().Any();
+
     public T AddDialog<T>(Func<int, T> constructor) where T : ModalDialog
     {
         ArgumentNullException.ThrowIfNull(constructor);
@@ -35,24 +40,64 @@ public class DialogManager  : ServiceComponent<IDialogManager>, IDialogManager
         On<LoadMapPromptEvent>(OnMapNumberPrompt);
         On<ShowCombatPositionsDialogEvent>(_ => AttachChild(new CombatPositionDialog(MaxLayer + 1)));
         On<CombatDialogEvent>(e => AttachChild(new CombatDialog(MaxLayer + 1, e.Battle)));
-        OnAsync<ShowBattleLootEvent>(OnShowBattleLoot);
+        OnAsync<ShowMessageWindowEvent>(OnShowMessageWindow);
+        OnQueryAsync<ItemPromptEvent, ItemId>(OnItemPrompt);
+        On<AbortEventChainsEvent>(_ => // New game / load: open windows belong to the old game
+        {
+            _messages.Clear();
+            _isMessageOpen = false;
+            foreach (var dialog in Children.OfType<ModalDialog>().ToArray())
+                dialog.Remove();
+        });
     }
 
-    // The post-combat booty window. Must be awaited (the battle's combat-end flow blocks on
-    // it before popping the combat scene — otherwise the scene teardown tears the window down
-    // before it renders), so this is an async handler, not a fire-and-forget Show().
-    async AlbionTask OnShowBattleLoot(ShowBattleLootEvent e)
+    const int MessageDepth = 20; // Above conversations and the inventory
+    readonly Queue<(IText Text, AlbionTaskCore<bool> Source)> _messages = new();
+    bool _isMessageOpen;
+
+    AlbionTask OnShowMessageWindow(ShowMessageWindowEvent e)
     {
-        var dialog = AttachChild(new BattleLootDialog(MaxLayer + 1, e.Items, e.Gold, e.Rations));
-        await dialog.Show();
-        dialog.Remove();
+        var source = new AlbionTaskCore<bool>("DialogManager.OnShowMessageWindow");
+        _messages.Enqueue((e.Text, source));
+        if (!_isMessageOpen)
+            _ = ShowMessages();
+
+        return source.Task.AsUntyped;
+    }
+
+    async AlbionTask ShowMessages()
+    {
+        _isMessageOpen = true;
+        var clock = TryResolve<IClock>();
+        bool wasClockRunning = clock?.IsRunning ?? false;
+        if (wasClockRunning)
+            Raise(StopClockEvent.Instance);
+
+        while (_messages.TryDequeue(out var message))
+        {
+            if (message.Text != null)
+                await AttachChild(new TextDialog(message.Text, default, Math.Max(MaxLayer + 1, MessageDepth))).Task;
+            message.Source.SetResult(true);
+        }
+
+        if (wasClockRunning)
+            Raise(StartClockEvent.Instance);
+        _isMessageOpen = false;
+    }
+
+    AlbionTask<ItemId> OnItemPrompt(ItemPromptEvent e)
+    {
+        var source = new AlbionTaskCore<ItemId>("DialogManager.OnItemPrompt");
+        var dialog = AttachChild(new ItemPromptDialog(Resolve<ITextFormatter>().Format(e.Prompt), MaxLayer + 1, e.Items));
+        dialog.Closed += (_, _) => source.SetResult(dialog.Result);
+        return source.Task;
     }
 
     AlbionTask<bool> OnYesNoPrompt(YesNoPromptEvent e)
     {
         var tf = Resolve<ITextFormatter>();
         var source = new AlbionTaskCore<bool>("DialogManager.OnYesNoPrompt");
-        var dialog = AttachChild(new YesNoMessageBox(e.StringId, MaxLayer + 1, tf));
+        var dialog = AttachChild(new YesNoMessageBox(e.Text ?? tf.Format(e.StringId), MaxLayer + 1, tf));
         dialog.Closed += (_, _) => source.SetResult(dialog.Result);
         return source.Task;
     }

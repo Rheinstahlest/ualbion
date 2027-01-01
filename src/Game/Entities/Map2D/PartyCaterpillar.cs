@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Numerics;
 using UAlbion.Api.Eventing;
 using UAlbion.Formats;
@@ -19,6 +20,7 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
     readonly (Vector3, int)[] _trail; // Positions (tile coordinates) and frame numbers.
     readonly (int, bool)[] _playerOffsets = new (int, bool)[SavedGame.MaxPartySize]; // int = trail offset, bool = isMoving
     readonly LogicalMap2D _logicalMap;
+    readonly Queue<(int X, int Y)> _scriptedSteps = new(); // party_move steps from a cutscene script
     Vector2 _direction;
     bool _overloadNotified;
     int _trailOffset;
@@ -33,7 +35,8 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
         {
             X = (ushort)initialPosition.X,
             Y = (ushort)initialPosition.Y,
-            FacingDirection = initialDirection
+            FacingDirection = initialDirection,
+            MovementTick = settings.TicksPerFrame // At first they stand on both feet
         };
 
         _trail = new (Vector3, int)[TrailLength];
@@ -76,13 +79,11 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
         });
 
         On<FastClockEvent>(_ => Update());
-        On<PartyMoveEvent>(e => _direction += new Vector2(e.X, e.Y));
+        On<PartyMoveEvent>(OnPartyMove);
         On<PartyJumpEvent>(e =>
         {
+            _scriptedSteps.Clear();
             var position = new Vector2(e.X, e.Y);
-            for (int i = 0; i < _trail.Length; i++)
-                _trail[i] = (To3D(position), _settings.GetSpriteFrame(_state, GetSitMode));
-
             _state.X = (ushort)e.X;
             _state.Y = (ushort)e.Y;
 
@@ -94,6 +95,13 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
             _state.MoveToY = (ushort)e.Y;
             _state.PixelX = _settings.TileWidth * e.X;
             _state.PixelY = _settings.TileHeight * e.Y;
+
+            if (TryResolve<IEventManager>()?.IsScriptRunning == true)
+            {
+                for (int i = 0; i < _trail.Length; i++)
+                    _trail[i] = (To3D(position), _settings.GetSpriteFrame(_state, GetSitMode));
+            }
+            else ResetTrail(position);
         });
 
         On<PartyTurnEvent>(e =>
@@ -101,7 +109,10 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
             var (position3d, _) = _trail[_trailOffset];
             var position = new Vector2(position3d.X, position3d.Y);
             _state.FacingDirection = e.Direction;
-            MoveLeader(position);
+            if (_isTrailFresh && e.Direction != Direction.Unchanged)
+                ResetTrail(position);
+            else
+                MoveLeader(position);
         });
 
         On<NoClipEvent>(_ =>
@@ -111,10 +122,79 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
         });
     }
 
+    bool _isTrailFresh; // Nobody has moved since the party has arrived
+
+    // After arriving on a map the members stand close behind each other, like in the original: one pixel for every step of the trail
+    void ResetTrail(Vector2 position)
+    {
+        var behind = _state.FacingDirection switch
+        {
+            Direction.West => new Vector2(1, 0),
+            Direction.East => new Vector2(-1, 0),
+            Direction.North => new Vector2(0, 1),
+            Direction.South => new Vector2(0, -1),
+            _ => Vector2.Zero
+        } / _settings.TileWidth;
+
+        int frame = _settings.GetSpriteFrame(_state, GetSitMode);
+        int frameBehind = _settings.GetSpriteFrame(_state, (_, _) => SitMode.None);
+        _trailOffset = _trail.Length - 1;
+        for (int i = 0; i < _trail.Length; i++)
+            _trail[_trailOffset - i] = (To3D(position + behind * i), i == 0 ? frame : frameBehind);
+
+        for (int i = 0; i < _playerOffsets.Length; i++)
+            _playerOffsets[i] = (_trailOffset - i * _settings.MinTrailDistance, false);
+
+        _isTrailFresh = true;
+    }
+
     int OffsetAge(int offset) => offset > _trailOffset ? _trailOffset - (offset - _trail.Length) : _trailOffset - offset;
+
+    // Keyboard, mouse and cutscene scripts all raise PartyMoveEvent. While a script is running the
+    // original (MAIN.EXE) discards player input, and its own party_move always moves the party.
+    void OnPartyMove(PartyMoveEvent e)
+    {
+        var events = TryResolve<IEventManager>();
+        if (events is { IsScriptRunning: true })
+        {
+            if (events.IsRaisingScriptEvent)
+                _scriptedSteps.Enqueue((e.X, e.Y));
+            return;
+        }
+
+        _direction += new Vector2(e.X, e.Y);
+    }
+
+    // As in the original (0x6aa0b): face the new direction at once and take the step without
+    // a separate turning tick, collision test or tile trigger.
+    void BeginScriptedStep(int dx, int dy)
+    {
+        if (dx == 0 && dy == 0)
+            return;
+
+        _state.FacingDirection =
+            dx > 0 ? Direction.East :
+            dx < 0 ? Direction.West :
+            dy > 0 ? Direction.South : Direction.North;
+
+        _state.MoveToX = (ushort)(_state.X + dx);
+        _state.MoveToY = (ushort)(_state.Y + dy);
+        _state.StartTick = _state.MovementTick;
+        _state.HasTarget = true;
+    }
 
     void Update()
     {
+        if (_scriptedSteps.Count > 0)
+        {
+            _direction = Vector2.Zero;
+            if (!_state.HasTarget)
+            {
+                var (dx, dy) = _scriptedSteps.Dequeue();
+                BeginScriptedStep(dx, dy);
+            }
+        }
+
         // #47: an over-encumbered party can't move (the original halts movement + warns). Allow
         // turning/standing; only block an actual step. Drop items via the inventory to recover.
         if (_direction != Vector2.Zero)
@@ -166,6 +246,7 @@ public class PartyCaterpillar : ServiceComponent<IMovement>, IMovement
 
     void MoveLeader(Vector2 position)
     {
+        _isTrailFresh = false;
         _trailOffset++;
         if (_trailOffset >= _trail.Length)
             _trailOffset = 0;

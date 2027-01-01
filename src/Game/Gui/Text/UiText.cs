@@ -23,6 +23,7 @@ public class UiText : UiElement
     int _totalHeight;
     int _scrollOffset;
     bool _isScrollable;
+    int _maxLargeHeight; // 0 = never bigger
 
     // public UiText() => RegisterEvents();
 
@@ -53,6 +54,10 @@ public class UiText : UiElement
 
     public override string ToString() => $"UiText source:\"{_source}\"";
     // public UiText Source(IText source) { _source = source; _lastVersion = 0; return this; }
+
+    /// <summary>With the option for bigger letters the text is as big as possible, up to this height. Scrollable texts can always be big.</summary>
+    public UiText Large(int maxHeight = int.MaxValue) { _maxLargeHeight = maxHeight; return this; }
+
     public UiText Scrollable() { _isScrollable = true; return this; }
     public UiText Filter(BlockId? filter) { _blockFilter = filter; return this; }
     public BlockId? BlockFilter
@@ -76,26 +81,127 @@ public class UiText : UiElement
         ScrollOffset -= e.Delta * ScrollWheelSpeed;
     }
 
-    IEnumerable<UiTextLine> BuildLines(Rectangle extents, IEnumerable<TextBlock> blocks)
+    static bool Fits(UiTextLine line, Vector2 size, int width) =>
+        line.Width == 0 ? size.X - 1 <= width : line.Width - 1 + size.X - 1 <= width;
+
+    static TextBlock Copy(TextBlock block, string text) => new(block.BlockId, text)
+    {
+        Alignment = block.Alignment,
+        InkId = block.InkId,
+        Style = block.Style,
+        Scale = block.Scale,
+        ArrangementFlags = block.ArrangementFlags & ~TextArrangementFlags.ForceNewLine
+    };
+
+    // The pieces of a word, each with the sign that ends it
+    static List<string> SplitWord(TextBlock block)
+    {
+        var text = block.Text;
+        if ((block.ArrangementFlags & TextArrangementFlags.NoWrap) != 0)
+            return [text.Replace("|", "", StringComparison.Ordinal)];
+
+        var pieces = new List<string>();
+        int start = 0;
+        for (int i = 0; i < text.Length - 1; i++)
+        {
+            if (text[i] is not ('|' or '-' or '/'))
+                continue;
+
+            pieces.Add(text[start..(i + 1)]);
+            start = i + 1;
+        }
+
+        pieces.Add(text[start..]);
+        return pieces;
+    }
+
+    static string Join(List<string> pieces, int start, int count, bool endsLine)
+    {
+        var text = string.Concat(pieces.Skip(start).Take(count));
+        if (endsLine && text.EndsWith('|'))
+            text = text[..^1] + "-";
+        return text.Replace("|", "", StringComparison.Ordinal);
+    }
+
+    IEnumerable<UiTextLine> BuildLines(Rectangle extents, IEnumerable<TextBlock> blocks, float scale)
     {
         var textManager = Resolve<ITextManager>();
 
-        var line = new UiTextLine(_isScrollable ? extents : null);
-        foreach (var block in textManager.SplitBlocksToSingleWords(blocks))
+        var line = new UiTextLine(_isScrollable ? extents : null, true);
+        foreach (var word in textManager.SplitBlocksToSingleWords(blocks))
         {
+            var block = word;
+            block.Scale = scale;
+
+            // Long words can be broken after '-', '/' and '|'. The last one is only seen at the end of a line, where it turns
+            // into a hyphen (MAIN.EXE 0x96c36). The German texts are full of them.
+            var pieces = SplitWord(block);
+            block.Text = Join(pieces, 0, pieces.Count, false);
             var size = textManager.Measure(block);
+
+            while (pieces.Count > 1 && !Fits(line, size, extents.Width))
+            {
+                bool startsLine = (block.ArrangementFlags & TextArrangementFlags.ForceNewLine) != 0;
+                if (startsLine)
+                    break;
+
+                int count = pieces.Count - 1;
+                TextBlock head = null;
+                Vector2 headSize = Vector2.Zero;
+                for (; count > 0; count--)
+                {
+                    head = Copy(block, Join(pieces, 0, count, true));
+                    headSize = textManager.Measure(head);
+                    if (Fits(line, headSize, extents.Width))
+                        break;
+                }
+
+                if (count == 0 && line.Width == 0)
+                    break; // Not even the first piece fits into a whole line
+
+                if (count > 0)
+                {
+                    line.Add(head, headSize);
+                    pieces.RemoveRange(0, count);
+                    block = Copy(block, Join(pieces, 0, pieces.Count, false));
+                    size = textManager.Measure(block);
+                }
+
+                line.Justify(extents.Width);
+                yield return line;
+                line = new UiTextLine(_isScrollable ? extents : null, true);
+            }
+
             bool forceNewLine = (block.ArrangementFlags & TextArrangementFlags.ForceNewLine) != 0;
-            if (forceNewLine || line.Width > 0 && line.Width + size.X > extents.Width)
+            if (forceNewLine || line.Width > 0 && !Fits(line, size, extents.Width))
             {
                 if (!forceNewLine && string.IsNullOrWhiteSpace(block.Text))
                     continue;
+                if (!forceNewLine)
+                    line.Justify(extents.Width);
+
                 yield return line;
-                line = new UiTextLine(_isScrollable ? extents : null);
+                line = new UiTextLine(_isScrollable ? extents : null, true);
             }
 
             line.Add(block, size);
         }
         yield return line;
+    }
+
+    List<UiTextLine> BuildLines(Rectangle extents, List<TextBlock> blocks)
+    {
+        if (_maxLargeHeight > 0 && ReadVar(V.Game.Ui.LargeText))
+        {
+            foreach (var scale in new[] { 1.5f, 1.25f })
+            {
+                var lines = BuildLines(extents, blocks, scale).ToList();
+                if (lines.Sum(x => x.Height) <= _maxLargeHeight)
+                    return lines;
+            }
+        }
+
+        return BuildLines(extents, blocks, 1).ToList();
     }
 
     void Rebuild(Rectangle extents)
@@ -108,7 +214,7 @@ public class UiText : UiElement
 
         RemoveAllChildren();
 
-        var filtered = _source.GetBlocks().Where(x => _blockFilter == null || x.BlockId == _blockFilter);
+        var filtered = _source.GetBlocks().Where(x => _blockFilter == null || x.BlockId == _blockFilter).ToList();
         _totalHeight = 0;
         foreach (var line in BuildLines(extents, filtered))
         {

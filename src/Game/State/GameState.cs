@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -13,7 +13,9 @@ using UAlbion.Formats.Ids;
 using UAlbion.Formats.MapEvents;
 using UAlbion.Formats.ScriptEvents;
 using UAlbion.Game.Events;
+using UAlbion.Game.Events.Inventory;
 using UAlbion.Game.State.Player;
+using UAlbion.Game.Scenes;
 using UAlbion.Game.Text;
 
 namespace UAlbion.Game.State;
@@ -77,6 +79,11 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
     // persistence pends the decoded save-format word offset.
     readonly HashSet<WordId> _discoveredWords = [];
     public IReadOnlyCollection<WordId> DiscoveredWords => _discoveredWords;
+
+    // Texts of chests that have already been shown (chest number, text number), for the option to skip them
+    readonly HashSet<(int Chest, int Text)> _readChestTexts = [];
+    public bool MarkChestTextRead(ChestId chest, int text) => _readChestTexts.Add((chest.Id, text));
+
     public void DiscoverWord(WordId word) { if (!word.IsNone) _discoveredWords.Add(word); }
     public bool IsAutomapMarkerFound(int markerId) => _game?.IsAutomapMarkerFound(markerId) ?? false;
     public void SetAutomapMarkerFound(int markerId) => _game?.SetAutomapMarkerFound(markerId, true);
@@ -106,6 +113,13 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
     {
         get => _game.MapIdForNpcs;
         set => _game.MapIdForNpcs = value;
+    }
+
+    AlbionTaskCore _inputWait;
+    AlbionTask WaitForInput()
+    {
+        _inputWait ??= new AlbionTaskCore("GameState.WaitForInput");
+        return _inputWait.UntypedTask;
     }
 
     public GameState()
@@ -141,10 +155,23 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         On<ModifyHoursEvent>(OnModifyHours);
         On<ModifyMTicksEvent>(OnModifyMTicks);
         On<TrapEvent>(OnTrap);
-        On<RestEvent>(OnRest);
+        OnAsync<RestEvent>(OnRest);
+        On<GameOverEvent>(_ => _isGameOver = true);
+        On<SetCombatLootEvent>(OnSetCombatLoot);
+        On<InventoryChangedEvent>(e =>
+        {
+            if (e.Id.Type == InventoryType.CombatLoot && FillCombatLoot())
+                Raise(new InventoryChangedEvent(e.Id));
+        });
         // pause (map opcode 0x1A, RE docs/re/RE_MISC7.md §C): block the chain for Length/60 seconds
-        // (the byte is 1/60 s system-timer ticks; 0 = wait for input, approximated as a beat).
-        OnAsync<PauseEvent>(e => RaiseA(new WallClockTimerEvent(e.Length == 0 ? 0.5f : e.Length / 60.0f)));
+        // (the byte is 1/60 s system-timer ticks; 0 = wait for a key or mouse button, MAIN.EXE 0x7368e).
+        OnAsync<PauseEvent>(e => e.Length == 0 ? WaitForInput() : RaiseA(new WallClockTimerEvent(e.Length / 60.0f)));
+        On<AnyInputEvent>(_ =>
+        {
+            var waiting = _inputWait;
+            _inputWait = null;
+            waiting?.Complete();
+        });
         // clone_automap (0x10): copy one map's automap discovery bytes onto another — used
         // when a map has pre/post-event variants so exploration carries across the swap.
         On<CloneAutomapEvent>(e =>
@@ -175,10 +202,6 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         On<ModifyNpcOffEvent>(e => _game.SetNpcDisabled(e.Map, e.NpcNum, SetFlag(e.Operation, _game.IsNpcDisabled(e.Map, e.NpcNum))));
         On<NpcOffEvent>(e => _game.SetNpcDisabled(MapId.None, e.NpcNum, true));
         On<NpcOnEvent>(e => _game.SetNpcDisabled(MapId.None, e.NpcNum, false));
-        // execute (RE docs/re/RE_OPCODES_FLAGS.md, 0x3b78f): enable/disable the active NPC — Unk1!=0
-        // enables, ==0 disables. Best-effort: resolve the NPC index from the event source's
-        // AssetId (the chain's NPC). Direct call (not Raise) since Raise skips our own handler.
-        On<ExecuteEvent>(OnExecute);
         On<SetChestOpenEvent>(e => _game.SetChestOpen(e.Chest, SetFlag(e.Operation, _game.IsChestOpen(e.Chest))));
         On<SetDoorOpenEvent>(e => _game.SetDoorOpen(e.Door, SetFlag(e.Operation, _game.IsDoorOpen(e.Door))));
         // The data-change family is a set of sibling classes (one per ChangeProperty kind),
@@ -200,6 +223,7 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         AttachChild(new StatusConditionTicker());
         AttachChild(new LeaderIncapacityWatcher());
         AttachChild(new UAlbion.Game.Audio.AmbientSoundManager());
+        AttachChild(new UAlbion.Game.Audio.MapMusic());
 
         // Populate the spell-effect registry. Currently only Dji-Kas heal-status spells (16..19)
         // are implemented — every other spell still falls through to the registry's "Failed"
@@ -240,19 +264,6 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
     // World trap tile (RE docs/re/RE_OPCODES_WORLD.md, handler 0x3aa35). Per affected member: a gender
     // filter (Unk2 bitmask), a Luck save that avoids the trap entirely, then on failure inflict
     // condition Unk1 (bit index, >=12 = none) and RandomVary(Unk6) LP damage. Unconscious skipped.
-    void OnExecute(ExecuteEvent e)
-    {
-        if (Context is not EventContext c || c.Source == null || _game?.Npcs == null)
-            return;
-        var npcId = c.Source.AssetId;
-        int index = -1;
-        for (int i = 0; i < _game.Npcs.Length; i++)
-            if (_game.Npcs[i] != null && _game.Npcs[i].Id == npcId) { index = i; break; }
-        if (index < 0)
-            return; // not NPC-sourced (e.g. tile-triggered) — can't resolve the active NPC
-        _game.SetNpcDisabled(MapId.None, (byte)index, e.Unk1 == 0); // Unk1==0 → disable, else enable
-    }
-
     void OnTrap(TrapEvent e)
     {
         var party = TryResolve<IParty>();
@@ -280,6 +291,9 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             int luck = member.Effective.Attributes?.Luck?.Current ?? 0;
             if (UAlbion.Game.Combat.DamageCalculator.PercentRoll(luck, rng.Generate(100)))
                 continue; // lucky escape
+
+            if (Context is EventContext context)
+                context.LastEventResult = true;
 
             var target = new TargetId(AssetType.PartyMember, member.Id.Id);
             if (e.Unk1 < 12)
@@ -548,6 +562,7 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
                 break;
             case InventoryType.Chest: _game.Inventories.TryGetValue(id.ToAssetId(), out inventory); break;
             case InventoryType.Merchant: _game.Inventories.TryGetValue(id.ToAssetId(), out inventory); break;
+            case InventoryType.CombatLoot: inventory = _combatLoot; break;
             default:
                 throw new InvalidOperationException($"Unexpected inventory type requested: \"{id.Type}\"");
         }
@@ -558,11 +573,52 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
     ItemData GetItem(ItemId id) => Assets.LoadItemStrict(id);
 
     public int TickCount { get; private set; }
-    public bool Loaded => _game != null;
+    public bool Loaded => _game != null && !_isGameOver;
+    bool _isGameOver; // Everybody is dead, so there is nothing left to continue or to save
+
+    readonly Inventory _combatLoot = new(new InventoryId(InventoryType.CombatLoot, 0));
+    readonly Queue<ItemSlot> _moreLoot = new();
+
+    void OnSetCombatLoot(SetCombatLootEvent e)
+    {
+        foreach (var slot in _combatLoot.EnumerateAll())
+            slot.Clear();
+
+        _moreLoot.Clear();
+        foreach (var item in e.Items)
+            _moreLoot.Enqueue(item);
+
+        _combatLoot.Gold.Set(AssetId.Gold, (ushort)Math.Min(e.Gold, short.MaxValue));
+        _combatLoot.Rations.Set(AssetId.Rations, (ushort)Math.Min(e.Rations, short.MaxValue));
+        FillCombatLoot();
+    }
+
+    bool FillCombatLoot()
+    {
+        bool changed = false;
+        foreach (var slot in _combatLoot.BackpackSlots)
+        {
+            if (_moreLoot.Count == 0)
+                break;
+
+            if (!slot.Item.IsNone)
+                continue;
+
+            var next = _moreLoot.Dequeue();
+            slot.Set(next.Item, next.Amount, next.Flags, next.Charges, next.Enchantment);
+            changed = true;
+        }
+
+        return changed;
+    }
 
     AlbionTask NewGame(MapId mapId, ushort x, ushort y)
     {
+        _discoveredWords.Clear(); // Otherwise the ones of the previous game are still known
+        _readChestTexts.Clear();
+        TryResolve<IRandomChests>()?.NewGame();
         Raise(new ReloadAssetsEvent()); // Make sure we don't end up with cached assets from the last game.
+        _isGameOver = false;
         _game = new SavedGame
         {
             MapId = mapId,
@@ -614,6 +670,7 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
     async AlbionTask BuildSyntheticScenarioCore(SyntheticScenario spec)
     {
         Raise(new ReloadAssetsEvent());
+        _isGameOver = false;
         _game = new SavedGame
         {
             MapId = spec.Map,
@@ -681,35 +738,109 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
 
     string IdToPath(ushort id)
     {
-        var pathResolver = Resolve<IPathResolver>();
-        // TODO: This path currently exists in two places: here and Game\Gui\Menus\PickSaveSlot.cs
-        return pathResolver.ResolvePath($"$(SAVES)/SAVE.{id:D3}");
+        return SaveSlots.GetPath(Resolve<IPathResolver>(), id);
     }
 
-    AlbionTask LoadGame(ushort id)
+    // Older versions stored the switched off events and people of every map in the place of the next one. The games of the
+    // original are right and have no thumbnail, the ones of this version have a file that tells the format.
+    const string FormatExtension = ".format";
+    const string FormatVersion = "2";
+    bool IsOldFormat(string path)
     {
-        // A corrupt / truncated save must not take the whole game down (serdes throws on
-        // short reads). Fail the LOAD, keep the current game state untouched, surface the
-        // error — the player just stays where they were.
-        SavedGame loaded;
+        var disk = Resolve<IFileSystem>();
+        return disk.FileExists(path + ".png") && !disk.FileExists(path + FormatExtension);
+    }
+
+    async AlbionTask LoadGame(ushort id)
+    {
+        // A corrupt / truncated save must not take the whole game down. Keep the current game untouched, take the
+        // version before if there is one and tell the player.
+        var path = IdToPath(id);
+        bool isOld = IsOldFormat(path);
+        bool isBackup = false;
+        var loaded = TryLoad(path);
+        if (loaded == null)
+        {
+            path += SaveSlots.BackupExtension;
+            loaded = TryLoad(path);
+            if (loaded == null)
+            {
+                _ = RaiseA(new ShowMessageWindowEvent(new LiteralText("This saved game could not be loaded.")));
+                return;
+            }
+
+            Warn($"Save {id} is damaged, the version before is loaded instead");
+            isBackup = true;
+            isOld = !Resolve<IFileSystem>().FileExists(path + FormatExtension);
+        }
+
+        _isGameOver = false;
+        _game = loaded;
+        if (isOld)
+        {
+            Info($"Save {id} was made by an older version, its map flags are converted");
+            _game.ConvertOldMapFlags();
+        }
+
+        LoadDiscoveredWords(path);
+        LoadReadChestTexts(path);
+        TryResolve<IRandomChests>()?.Load(path);
+        SaveSlots.SetLastPlayed(Resolve<IPathResolver>(), id);
+        await InitialiseGame(true);
+
+        if (isBackup)
+            _ = RaiseA(new ShowMessageWindowEvent(new LiteralText("This saved game is damaged. The version before it was loaded instead.")));
+    }
+
+    SavedGame TryLoad(string path)
+    {
+        if (!Resolve<IFileSystem>().FileExists(path))
+            return null;
+
         try
         {
-            loaded = Assets.LoadSavedGame(IdToPath(id));
+            var game = Assets.LoadSavedGame(path);
+            return IsValid(game) ? game : null;
         }
         catch (Exception ex)
         {
-            // No dedicated SYSTEXTS entry exists for this (the original never guarded it);
-            // the log line is the surface. The current game state is left untouched.
-            Error($"Failed to load save {id}: corrupt or unreadable save file ({ex.Message})");
-            return AlbionTask.CompletedTask;
+            Error($"\"{path}\" is corrupt or unreadable ({ex.Message})");
+            return null;
+        }
+    }
+
+    // After a power failure a file can have the right length, but only zeros in it
+    static bool IsValid(SavedGame game) =>
+        game is { MagicNumber: SavedGameMagic, Version: SavedGameVersion }
+        && !game.MapId.IsNone
+        && game.ActiveMembers.Any(x => !x.IsNone);
+
+    const uint SavedGameMagic = 0x25051971;
+    const uint SavedGameVersion = 138;
+
+    static readonly string[] SidecarExtensions = [".words", ".chests", ".loot"];
+
+    // Keep the version before, with everything that belongs to it. A damaged one must not replace a good one.
+    void BackUp(IFileSystem disk, string path)
+    {
+        if (!disk.FileExists(path) || TryLoad(path) == null)
+            return;
+
+        bool isOld = IsOldFormat(path);
+        var backup = path + SaveSlots.BackupExtension;
+        disk.WriteAllBytes(backup, disk.ReadAllBytes(path));
+        foreach (var extension in SidecarExtensions)
+        {
+            if (disk.FileExists(path + extension))
+                disk.WriteAllBytes(backup + extension, disk.ReadAllBytes(path + extension));
+            else if (disk.FileExists(backup + extension))
+                disk.DeleteFile(backup + extension);
         }
 
-        if (loaded == null)
-            return AlbionTask.CompletedTask;
-
-        _game = loaded;
-        LoadDiscoveredWords(IdToPath(id));
-        return InitialiseGame();
+        if (!isOld)
+            disk.WriteAllText(backup + FormatExtension, FormatVersion);
+        else if (disk.FileExists(backup + FormatExtension))
+            disk.DeleteFile(backup + FormatExtension);
     }
 
     // Discovered conversation words are runtime-only in the original (the savegame has no field for
@@ -731,6 +862,41 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
                     _discoveredWords.Add(new WordId(AssetType.Word, wid));
         }
         catch (Exception ex) { Error($"[words] sidecar read failed: {ex.Message}"); }
+    }
+
+    // The savegame has no room for the read chest texts either, so they get their own file in the same way:
+    // one line per text with the number of the chest and of the text.
+    void LoadReadChestTexts(string savePath)
+    {
+        _readChestTexts.Clear();
+        try
+        {
+            var disk = Resolve<IFileSystem>();
+            var path = savePath + ".chests";
+            if (!disk.FileExists(path))
+                return;
+
+            foreach (var line in disk.ReadAllLines(path))
+            {
+                var parts = line.Split(' ');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var chest) && int.TryParse(parts[1], out var text))
+                    _readChestTexts.Add((chest, text));
+            }
+        }
+        catch (Exception ex) { Error($"[chests] could not read the list of read texts: {ex.Message}"); }
+    }
+
+    void SaveReadChestTexts(IFileSystem disk, string savePath)
+    {
+        try
+        {
+            var path = savePath + ".chests";
+            if (_readChestTexts.Count > 0)
+                disk.WriteAllText(path, string.Join("\n", _readChestTexts.Select(x => $"{x.Chest} {x.Text}")));
+            else if (disk.FileExists(path))
+                disk.DeleteFile(path);
+        }
+        catch (Exception ex) { Error($"[chests] could not write the list of read texts: {ex.Message}"); }
     }
 
     void SaveDiscoveredWords(IFileSystem disk, string savePath)
@@ -766,7 +932,7 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         return false;
     }
 
-    void OnRest(RestEvent e)
+    async AlbionTask OnRest(RestEvent e)
     {
         if (_game == null || _party == null)
             return;
@@ -891,7 +1057,7 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             var set = Assets.LoadEventSet(setId);
             var chain = FindActionChainIndex(set, ActionType.PartySleeps);
             if (chain != null)
-                Raise(new TriggerChainEvent(set, chain.Value, new EventSource(set.Id, UAlbion.Formats.Assets.Maps.TriggerType.Action)));
+                await RaiseA(new TriggerChainEvent(set, chain.Value, new EventSource(set.Id, UAlbion.Formats.Assets.Maps.TriggerType.Action)));
         }
 
         Info($"The party rests for {hours} hours.");
@@ -933,14 +1099,24 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
         Info($"The party waits for {hours} hours.");
     }
 
+    const int LeaderOffset = 0xE3; // MAIN.EXE 0x153cbc, in the unknown block that starts at 0xB1
+
     void SaveGame(ushort id, string name)
     {
         if (_game == null)
             return;
 
+        if (_isGameOver)
+        {
+            Info("There is nothing to save after the end of the game");
+            return;
+        }
+
         var disk = Resolve<IFileSystem>();
         var spellManager = Resolve<ISpellManager>();
         _game.Name = name;
+        if (_party?.Leader != null) // Offset 0x194, the party leader
+            _game.UnkB1[LeaderOffset] = (byte)_party.Leader.Id.Id;
 
         for (int i = 0; i < SavedGame.MaxPartySize; i++)
             _game.ActiveMembers[i] = _party.StatusBarOrder.Count > i
@@ -960,45 +1136,77 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
 
             // 3D facing wasn't being persisted (always saved the default), so reloading a dungeon
             // restored the wrong direction. Derive it from the camera's quantised yaw (the
-            // grid-step model keeps it on a quadrant): N=0 E=90 S=180 W=270 → Direction 0..3.
+            // grid-step model keeps it on a quadrant): N=0 W=90 S=180 E=270 → Direction 0..3.
             if (map?.MapType == UAlbion.Formats.Assets.Maps.MapType.ThreeD)
             {
-                var cam = TryResolve<UAlbion.Core.Visual.ICamera>();
+                var cam = TryResolve<ISceneManager>()?.GetScene(SceneId.World3D) is IDungeonScene dungeon ? dungeon.Camera : null;
                 if (cam != null)
                 {
-                    int q = ((int)MathF.Round(cam.Yaw / (MathF.PI / 2f)) % 4 + 4) % 4;
+                    int q = ((int)MathF.Round(-cam.Yaw / (MathF.PI / 2f)) % 4 + 4) % 4;
                     _game.PartyDirection = (UAlbion.Formats.Direction)q;
                 }
             }
         }
 
-        // var key = new AssetId(AssetType.SavedGame, id);
         // Serialize NPC sprites with the LIVE map's gfx type — 3D NPCs are ObjectGroup and must NOT
         // go through the SpriteId path (which throws). Defaults to TwoD if no map is loaded.
         var npcMapType = TryResolve<IMapManager>()?.Current?.MapType ?? UAlbion.Formats.Assets.Maps.MapType.TwoD;
-        using var stream = disk.OpenWriteTruncate(IdToPath(id));
-        using var aw = AlbionSerdes.CreateWriter(stream);
         // Must use the same mapping the loader uses (ModApplier loads saves with
         // AssetMapping.Global) — an empty mapping throws "Type X is not currently mapped"
-        // on the first id conversion and leaves a truncated save file behind.
-        if (Environment.GetEnvironmentVariable("UALBION_ANNOTATE_SAVE") == "1")
+        // on the first id conversion.
+        // Everything is written to the memory first and read once: if something goes wrong there, the file on the
+        // disk is still the old one.
+        var path = IdToPath(id);
+        try
         {
-            // Debug aid: write a field-by-field annotation alongside the save so writer-side
-            // offsets can be diffed against the reader's annotation (DumpSave 'a' command).
-            using var annotationStream = disk.OpenWriteTruncate(IdToPath(id) + ".write.txt");
-            using var annotationWriter = new System.IO.StreamWriter(annotationStream);
-            using var annotated = new SerdesNet.AnnotationProxySerdes(aw, annotationWriter);
-            SavedGame.Serdes(_game, AssetMapping.Global, annotated, spellManager, npcMapType);
+            using var stream = new MemoryStream();
+            using (var aw = AlbionSerdes.CreateWriter(stream))
+            {
+                if (Environment.GetEnvironmentVariable("UALBION_ANNOTATE_SAVE") == "1")
+                {
+                    // Debug aid: write a field-by-field annotation alongside the save so writer-side
+                    // offsets can be diffed against the reader's annotation (DumpSave 'a' command).
+                    using var annotationStream = disk.OpenWriteTruncate(path + ".write.txt");
+                    using var annotationWriter = new StreamWriter(annotationStream);
+                    using var annotated = new SerdesNet.AnnotationProxySerdes(aw, annotationWriter);
+                    SavedGame.Serdes(_game, AssetMapping.Global, annotated, spellManager, npcMapType);
+                }
+                else
+                {
+                    SavedGame.Serdes(_game, AssetMapping.Global, aw, spellManager, npcMapType);
+                }
+            }
+
+            var bytes = stream.ToArray();
+            using (var reader = AlbionSerdes.CreateReader(bytes))
+                if (!IsValid(SavedGame.Serdes(null, AssetMapping.Global, reader, spellManager)))
+                    throw new InvalidDataException("the result can't be read");
+
+            BackUp(disk, path);
+            using (var file = disk.OpenWriteTruncate(path))
+            {
+                file.Write(bytes);
+                if (file is FileStream fileStream)
+                    fileStream.Flush(true); // Not only into the cache of Windows
+            }
+
+            disk.WriteAllText(path + FormatExtension, FormatVersion);
         }
-        else
+        catch (Exception ex)
         {
-            SavedGame.Serdes(_game, AssetMapping.Global, aw, spellManager, npcMapType);
+            Error($"Could not save the game to \"{path}\": {ex}");
+            Raise(new GameSavedEvent(id, ex.Message));
+            return;
         }
 
-        SaveDiscoveredWords(disk, IdToPath(id));
+        SaveDiscoveredWords(disk, path);
+        SaveReadChestTexts(disk, path);
+        TryResolve<IRandomChests>()?.Save(path);
+        SaveSlots.SetLastPlayed(Resolve<IPathResolver>(), id);
+        Raise(new GameSavedEvent(id, null));
     }
 
-    async AlbionTask InitialiseGame()
+    async AlbionTask InitialiseGame(bool fromSavedGame = false)
     {
         // Defensive: never dereference a null _game (a failed/abandoned load). LoadGame already
         // guards the null return, but other entry points (synthetic scenarios) call us too.
@@ -1008,6 +1216,8 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             return;
         }
 
+        Raise(new AbortEventChainsEvent()); // Drop chains from the previous game before the new map starts its own
+
         _party?.Remove();
         _party = AttachChild(new Party(_game.Sheets, GetWriteableInventory, _game.CombatPositions));
 
@@ -1015,11 +1225,19 @@ public class GameState : GameServiceComponent<IGameState>, IGameState
             if (!member.IsNone)
                 _party.AddMember(member);
 
-        await RaiseA(new LoadMapEvent(_game.MapId));
+        var game = _game;
+        var mapId = _game.MapId;
+        await RaiseA(new LoadMapEvent(mapId) { FromSavedGame = fromSavedGame });
+        if (_game != game)
+            return; // Another game has been loaded in the meantime
 
         Raise(new StartClockEvent());
-        Raise(new SetPartyLeaderEvent(_party.Leader.Id, 0, 0));
+        var savedLeader = _party.StatusBarOrder.FirstOrDefault(x => x.Id.Id == _game.UnkB1[LeaderOffset]);
+        Raise(new SetPartyLeaderEvent((savedLeader ?? _party.Leader).Id, 0, 0));
         Raise(new PartyChangedEvent());
+        if (_game.MapId != mapId)
+            return; // The events of the map have already led to another one, so the saved position is no longer right
+
         Raise(new PartyJumpEvent(_game.PartyX, _game.PartyY));
         Raise(new CameraJumpEvent(_game.PartyX, _game.PartyY));
         Raise(new PartyTurnEvent(_game.PartyDirection));

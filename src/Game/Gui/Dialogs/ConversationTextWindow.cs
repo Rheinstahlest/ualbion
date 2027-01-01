@@ -16,12 +16,14 @@ public class ConversationTextWindow : ModalDialog
     readonly UiText _uiText;
     AlbionTaskCore _source;
 
+    protected override bool BlocksStatusBar => false;
+
     public ConversationTextWindow(int depth) : base(DialogPositioning.Bottom, depth)
     {
         On<UiLeftClickEvent>(e => { Complete(); e.Propagating = false; });
         On<DismissMessageEvent>(_ => Complete());
 
-        _uiText = new UiText(_text).Scrollable();
+        _uiText = new UiText(_text).Scrollable().Large();
 
         // Transparent background, scrollable
         var content = new FixedSize(248, 159, new Padding(_uiText, 3));
@@ -33,12 +35,21 @@ public class ConversationTextWindow : ModalDialog
     {
         _uiText.BlockFilter = blockFilter;
         _text.Source = text;
+        if (text == null)
+            return;
+
+        var spoken = "";
+        foreach (var block in text.GetBlocks())
+            if (blockFilter == null || block.BlockId == blockFilter)
+                spoken += block.Text;
+        Raise(new TextShownEvent(spoken));
     }
 
     public AlbionTask Closed()
     {
         Debug.Assert(_source == null, "Tried to start a new text window wait before the last one was completed");
         _source = new AlbionTaskCore("ConversationTextWindow");
+        Raise(new SetCursorEvent(Base.CoreGfx.CursorMouseClick)); // Waits for a click, like in the original
         return _source.UntypedTask;
     }
 
@@ -49,6 +60,9 @@ public class ConversationTextWindow : ModalDialog
             ScrollDown();
             return;
         }
+
+        if (_source != null)
+            Raise(new SetCursorEvent(Base.CoreGfx.Cursor));
 
         var source = _source;
         _source = null;

@@ -66,7 +66,7 @@ public class ChangeIconEvent : MapEvent
     [EventPart("type")] public IconChangeType ChangeType { get; private set; }
     // For most types: value = tile id
     // For NpcMovement: 0=NoChange 4=NoChange
-    [EventPart("value")] public ushort Value { get; private set; }
+    [EventPart("value")] public ushort Value { get; set; }
     [EventPart("layers", true, (ChangeIconLayers)3)] public ChangeIconLayers Layers { get; private set; } // Only applies to the block change types
     [EventPart("mapId", true, "None")] public MapId MapId { get; set; } // None = current map
     public override MapEventType EventType => MapEventType.ChangeIcon;

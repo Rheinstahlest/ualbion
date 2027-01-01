@@ -17,4 +17,7 @@ public enum DungeonTileFlags : uint
     BlueTint = 0x40,
     Transparent = 0x80,
     NoTexture = 0x100,
+    Water = 0x200, // The same bit as in EtmTileFlags
+    Masked = 0x400, // The same bit as in EtmTileFlags
+    // Bits 12-31: see EtmTileFlags.LightingMask
 }

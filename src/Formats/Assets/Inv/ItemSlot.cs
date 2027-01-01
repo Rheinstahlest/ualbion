@@ -230,9 +230,11 @@ public class ItemSlot : IReadOnlyItemSlot
                 Charges = other.Charges;
                 Enchantment = other.Enchantment;
                 Flags = other.Flags;
-                ushort max = other.Item == AssetId.Gold || other.Item == AssetId.Rations 
-                    ? (ushort)short.MaxValue 
-                    : MaxItemCount;
+                ushort max = other.Item == AssetId.Gold || other.Item == AssetId.Rations
+                    ? (ushort)short.MaxValue
+                    : getItem(other.Item)?.IsStackable == false
+                        ? (ushort)1 // Every weapon needs a place of its own
+                        : MaxItemCount;
 
                 ushort amountToTransfer = Math.Min(other.Amount, quantity ?? max);
                 // INV-03: this is the empty-destination OVERWRITE branch — `Item = other.Item`

@@ -9,12 +9,17 @@ using UAlbion.Formats.Assets;
 using UAlbion.Formats.Assets.Inv;
 using UAlbion.Formats.Assets.Sheets;
 using UAlbion.Formats.Ids;
+using UAlbion.Game.Events;
 using UAlbion.Game.State;
 
 namespace UAlbion.Game.Text;
 
 public class TextFormatter : GameServiceComponent<ITextFormatter>, ITextFormatter
 {
+    int _price; // The amount that is about to be paid (MAIN.EXE 0x178004)
+
+    public TextFormatter() => On<SetTextPriceEvent>(e => _price = e.Price);
+
     public ITextFormatter NoWrap() => new CustomisedTextFormatter(this).NoWrap();
     public ITextFormatter Left() => new CustomisedTextFormatter(this).Left();
     public ITextFormatter Center() => new CustomisedTextFormatter(this).Center();
@@ -68,7 +73,7 @@ public class TextFormatter : GameServiceComponent<ITextFormatter>, ITextFormatte
                     break;
 
                 case Token.Price:
-                    yield return SubstitutePrice(active);
+                    yield return (Token.Text, $"{_price / 10}.{_price % 10}");
                     break;
 
                 case Token.Race:
@@ -89,7 +94,13 @@ public class TextFormatter : GameServiceComponent<ITextFormatter>, ITextFormatte
                 case Token.Leader: active = p ?? Resolve<IGameState>().Leader; break;
                 case Token.Subject: active = p ?? Resolve<IGameState>().Subject; break;
                 case Token.Victim: active = p ?? Resolve<IGameState>().Victim; break;
-                case Token.Weapon: active = p ?? Resolve<IGameState>().Weapon; break;
+
+                // Unlike the others this one also stands for the name itself ("... with {WEAP}!")
+                case Token.Weapon:
+                    active = p ?? Resolve<IGameState>().Weapon;
+                    if (active is ItemData weapon)
+                        yield return (Token.Text, assets.LoadStringSafe(weapon.Name));
+                    break;
 
                 case Token.Parameter:
                     // TXT-02: degrade gracefully when a %s/%d/%u placeholder has no matching arg
@@ -176,15 +187,9 @@ public class TextFormatter : GameServiceComponent<ITextFormatter>, ITextFormatte
         }
     }
 
-    // Gold is stored in tenths; the original renders prices as "<whole>.<tenth>" with a
-    // hardcoded '.' in every language (no currency symbol) — so no i18n separator needed.
-    static (Token, object) SubstitutePrice(object active) =>
-        active is not ItemData item
-            ? (Token.Text, "{PRIC}")
-            : (Token.Text, $"{item.Value / 10}.{item.Value % 10}");
-
     (Token, object) SubstituteName(object active)
     {
+        active ??= Resolve<IGameState>().Subject; // The person that is currently acting
         switch (active)
         {
             case ICharacterSheet character:
@@ -192,7 +197,7 @@ public class TextFormatter : GameServiceComponent<ITextFormatter>, ITextFormatte
                 var language = ReadVar(V.User.Gameplay.Language);
                 return (Token.Text, character.GetName(language));
             }
-            case ItemData item: return (Token.Text, item.Name);
+            case ItemData item: return (Token.Text, Assets.LoadStringSafe(item.Name));
             default: return (Token.Text, "{NAME}");
         }
     }
@@ -293,7 +298,10 @@ public class TextFormatter : GameServiceComponent<ITextFormatter>, ITextFormatte
 
             switch (token)
             {
-                case Token.Ink: block.InkId = (InkId)p; break;
+                case Token.Ink: // 64 is added for damaged letters, only used on the shield of the guild house in Jirinaar
+                    var ink = (InkId)p;
+                    block.InkId = ink.Id >= 64 ? new InkId(ink.Id - 64) : ink;
+                    break;
 
                 case Token.NormalSize: block.Style = TextStyle.Normal; break;
                 case Token.Big: block.Style = TextStyle.Big; break;

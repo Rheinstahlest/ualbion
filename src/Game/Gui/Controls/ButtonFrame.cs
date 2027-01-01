@@ -27,16 +27,14 @@ public class ButtonFrame : UiElement
     int _padding = 2;
     bool _doubleFrame;
 
-    // #27: the original draws some buttons (e.g. the inventory page 1/2/3 tabs) with a two-pixel
-    // thick border. When set, every border edge/corner is drawn at thickness 2 and the content is
-    // inset by an extra pixel to keep the same internal spacing.
+    // The original puts some buttons (e.g. the inventory page 1/2/3 tabs, Yes and No) into a second frame: the outer one
+    // looks sunken and never changes, the inner one is the normal frame of the button.
     public bool DoubleFrame
     {
         get => _doubleFrame;
         set { if (value != _doubleFrame) { _doubleFrame = value; _lastExtents = new Rectangle(); } }
     }
 
-    int BorderThickness => _doubleFrame ? 2 : 1;
     int ExtraInset => _doubleFrame ? 1 : 0; // extra content inset for the thicker border
 
     public ThemeFunction Theme
@@ -92,7 +90,8 @@ public class ButtonFrame : UiElement
             (theme.TopLeft.HasValue     ? 2 : 0)
           + (theme.BottomRight.HasValue ? 2 : 0)
           + (theme.Corners.HasValue     ? 2 : 0)
-          + (theme.Background.HasValue  ? 1 : 0);
+          + (theme.Background.HasValue  ? 1 : 0)
+          + (_doubleFrame ? 6 : 0);
 
         if (_sprite?.Key.RenderOrder != order || instanceCount != _sprite?.Length)
         {
@@ -120,8 +119,19 @@ public class ButtonFrame : UiElement
         {
             var (x, y, w, h) = (extents.X, extents.Y, extents.Width, extents.Height);
             int curInstance = 0;
-            int t = BorderThickness; // 1 normally, 2 for a double-thick frame (#27). t==1 reduces to the original layout.
+            const int t = 1;
             var flags = SpriteFlags.TopLeft | SpriteFlags.None.SetOpacity(theme.Alpha);
+
+            if (_doubleFrame)
+            {
+                instances[curInstance++] = Build(flags, x, y, w - t, t, CommonColor.Black2);
+                instances[curInstance++] = Build(flags, x, y + t, t, h - 2 * t, CommonColor.Black2);
+                instances[curInstance++] = Build(flags, x + t, y + h - t, w - t, t, CommonColor.White);
+                instances[curInstance++] = Build(flags, x + w - t, y + t, t, h - 2 * t, CommonColor.White);
+                instances[curInstance++] = Build(flags, x, y + h - t, t, t, CommonColor.Grey8);
+                instances[curInstance++] = Build(flags, x + w - t, y, t, t, CommonColor.Grey8);
+                (x, y, w, h) = (x + t, y + t, w - 2 * t, h - 2 * t);
+            }
 
             if (theme.TopLeft.HasValue)
             {

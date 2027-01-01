@@ -68,9 +68,11 @@ public class PaletteManager : GameServiceComponent<IPaletteManager>, IPaletteMan
         // fall back to the generic OutdoorsNight so later regions (whose exact night palette
         // isn't in the table) still darken instead of staying bright all night. Indoor/dungeon
         // maps get no night palette (Blend also gates them out via IsDayNightMap).
+        // Only for the palette of the map itself: the inventory and the fights have their own colours, and mixing the night
+        // of the landscape into them turned the characters into noise.
         if (NightPalettes.TryGetValue(paletteId, out var nightPaletteId))
             Night = Assets.LoadPalette(nightPaletteId);
-        else if (IsDayNightMap())
+        else if (IsDayNightMap() && paletteId == TryResolve<IMapManager>()?.Current?.MapData?.PaletteId)
             Night = Assets.LoadPalette(Base.Palette.OutdoorsNight);
         else
             Night = null;

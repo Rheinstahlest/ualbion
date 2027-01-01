@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using UAlbion.Api.Eventing;
+using UAlbion.Api.Visual;
 using UAlbion.Core.Visual;
 using Veldrid;
 using VeldridGen.Interfaces;
@@ -40,7 +41,7 @@ public sealed class RenderPass : Component
             .ToDictionary(x => x.type, x => x.renderer);
     }
 
-    public void CollectAndDraw(GraphicsDevice device, CommandList cl, IResourceSetHolder set1)
+    public void CollectAndDraw(GraphicsDevice device, CommandList cl, IResourceSetHolder set1, Func<DrawLayer, bool> filter = null)
     {
         _renderList.Clear();
         foreach (var source in Sources)
@@ -55,7 +56,7 @@ public sealed class RenderPass : Component
 
         var set2 = ResourceProvider?.ResourceSet;
         foreach (var renderable in _renderList)
-            if (_rendererLookup.TryGetValue(renderable.GetType(), out var renderer))
+            if ((filter == null || filter(renderable.RenderOrder)) && _rendererLookup.TryGetValue(renderable.GetType(), out var renderer))
                 renderer.Render(renderable, cl, device, set1, set2);
     }
 

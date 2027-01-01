@@ -1,0 +1,10 @@
+[City]
+"Look at that, Driscoll! Not one brick in the whole city. If I ever write this down, nobody will believe a word."
+[Ruins]
+"As a cub I was forbidden to come here. Now I'm here on duty. My mother would be proud, and very angry."
+[RuinsTom]
+"Then we just won't tell her."
+[Island]
+"So many humans in one place, and none of them has a Trii. How do you ever know what the others feel?"
+[Night]
+"Iskai see well in the dark. Look, somebody has lost three gold pieces here. And here. We should walk at night more often."

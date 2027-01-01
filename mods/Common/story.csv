@@ -1,0 +1,79 @@
+chapter;id;kind;map;x;y;title;done;open;hint
+1 Toronto;T1;n;300;31;76;Tom wakes up;always;;
+1 Toronto;T2;o;300;96;43;Rainer introduces himself;565;;Can be missed, he flies along anyway
+1 Toronto;T4;o;300;151;5;Pistol in the COM room;570;;Way by the service deck, code 1042. Hide it in the wall cabinet there
+1 Toronto;T5;n;300;26;71;First call for the shuttle;587;;After 12 hours, about 3 with the pistol
+1 Toronto;T6;c;300;26;71;Report for launch?;P:Rainer;587;No: the call comes again after 2 hours
+2 Hunter Clan;H1;n;111;72;34;Waking up with the Iskai;P:Rainer;;
+2 Hunter Clan;H2;o;111;61;34;Talk with Giria;527;;Word medicine: one flask
+2 Hunter Clan;H3;c;111;33;40;Wrinn asks for the metal;589|504;;Yes: key of the clan. No: out of the house, 35 gold from Janiis
+2 Hunter Clan;H6;o;123;8;4;Cellar with the cave-in;557|556;589;Only with the key. The pickaxe is in the chest at 28 / 22
+3 Jirinaar;J1;o;110;59;17;A Stiriik offers to lead you;503|590;589|504;
+3 Jirinaar;J3;n;113;57;20;Janiis invites you to the festival;577|578;;The 40 hours start when you say goodbye
+3 Jirinaar;J4;o;120;24;9;Free time: shops and hunting;;577;Buy a music crystal at Wania
+3 Jirinaar;J5;n;113;179;23;The festival;578;577;Comes by itself after 40 hours
+3 Jirinaar;J6;n;113;179;23;Akiir is murdered, Drirr joins;501|502;578;
+4 Murder;M0;o;113;62;6;Vris saw the murderer flee;;501;Our bugfix: in the original he says nothing
+4 Murder;M1;n;114;62;9;Arrests at the guild of the Dji-Kas;591|579;501;
+4 Murder;M2;o;110;26;54;A Stiriik knows a hiding place;579|502|I:FineIskaiDagger;591;Only a hint
+4 Murder;M3;n;200;109;77;Into the old Former building;;501;Meat for the jaws, fruit for the plants
+4 Murder;M4;c;122;80;11;Who touches Argim?;561|562|564;501;Drirr or Sira: talk. Anybody else: fight, he is lost for ever
+4 Murder;M6;n;122;76;11;The dagger;I:FineIskaiDagger|502;501;Map 164 after a fight with Argim
+4 Murder;M7;o;113;164;7;Frill knows the family;;I:FineIskaiDagger;Can be left out
+4 Murder;M8;n;116;54;16;Show Bradir the dagger;502;I:FineIskaiDagger;He attacks
+4 Murder;M9;n;113;61;23;Hearing, Sira joins;P:Sira;502;
+4 Murder;M10;o;122;80;11;Bring Argim a music crystal;560;559|561;Not possible after a fight with him
+4 Murder;M11;o;116;54;16;Bradir says sorry;72;502;100 gold and the dagger as a present
+4 Murder;M12;c;113;57;20;By ship to Gratogel?;;502;No: Janiis waits
+5 Gratogel;G1;n;201;34;190;Tharnos wants an amulet;;502;
+5 Gratogel;G2;n;141;6;9;The druids of Arjano, Mellthas joins;598;;
+5 Gratogel;G3;n;143;5;15;Through the Drinno;595;598;Water puts out fire. Take a rope and a pickaxe
+5 Gratogel;G4;n;149;12;18;Bero is found;595;598;
+5 Gratogel;G5;c;201;34;190;Give Tharnos the amulet?;541;595;Keep it: no permission, no voyage
+5 Gratogel;G6;n;201;21;191;Garris sails to Beloveno;596;541;200 gold
+6 Maini;K2;n;265;26;67;Herras in the town hall;T:225>=1;596;
+6 Maini;K1;o;264;4;6;Khunag at Kariah's house;P:Khunag;541;Word important. You need him for Khamulon
+6 Maini;K1b;o;261;33;14;Siobhan;P:Siobhan;541;
+6 Maini;K3;c;203;155;126;The guard Nodd;410|425;T:225>=1;Talk or fight
+6 Maini;K5a;n;213;23;25;Talk with Kontos;=417;410|425;
+6 Maini;K5b;n;274;14;9;Talk with Darios;=416;T:225>=1;
+6 Maini;K6a;n;280;11;10;Arrim knows a rumour;=427;T:225>=2;
+6 Maini;K6b;n;281;20;20;Edjirr sells information;=418;T:225>=2;80 gold
+6 Maini;K7;c;265;26;67;Warn Herras?;432|408;T:225>=3&460;Word assassination, before you visit Darios again. If not, he dies
+6 Maini;K8;n;274;19;20;Darios again;419;T:225>=3;Triggers the attack on Herras
+6 Maini;K9;n;203;56;126;Humans and Iskai at the shrine;T:225>=5;419;Leave Beloveno
+6 Maini;K4;n;276;13;24;Labyrinth of Kontos;=I:DocumentPart|I:DocumentPart3|I:Document|404;410|425;Half of a document in a chest on map 277, 3 / 21
+6 Maini;K10;n;281;39;17;The other half from Edjirr;404;T:225>=5;Word evidence
+6 Maini;K11;n;203;53;137;Speech in front of the shrine;433|T:225>=8;404;
+6 Maini;K12;o;212;17;10;Fight with Kontos;;441;First the cellar, map 282. The story goes on without it
+6 Maini;K13;n;260;45;28;Sail with Frill?;422;433|T:225>=8;
+7 Dji Cantos;D1;n;322;76;20;Council of the Dji Cantos;P:Harriet|50;422;
+7 Dji Cantos;D3;o;320;41;14;Flowers of the Goddess;41|42|43|44|45|46|47|53;422;Eight places, stand still for a while
+7 Dji Cantos;D2;c;322;82;8;Into the cave, Rainer stays;50|422&!P:Rainer;422;Take his things first
+7 Dji Cantos;D4;n;173;20;36;Through the light to Umajo;;50|422&!P:Rainer;
+8 Umajo;U6;o;230;3;34;Porenoil from Merdger;;50|422&!P:Rainer;Helps for 8 hours against the heat
+8 Umajo;U2;o;235;17;11;Konny knows a guide;233;50|422&!P:Rainer;Inn, only open at night
+8 Umajo;U3;o;217;51;198;Ohl and his jewel;235;233;Between 18 and 19 o'clock. Not needed
+8 Umajo;U5;o;238;10;11;Nelly in the prison;273;50|422&!P:Rainer;
+8 Umajo;U4;n;217;121;213;Way through the rock to the Toronto;;50|422&!P:Rainer;The entrance is not locked
+9 Toronto;S1;n;219;56;65;The shuttle catches Tom;61|62|63|64|65|66|67;50|422&!P:Rainer;
+9 Toronto;S2;n;304;33;12;Joe gets Tom out;P:Joe;61|62|63|64|65|66|67;Wait for some hours
+9 Toronto;S3;n;151;76;21;The service deck;;P:Joe;Codes 1001 and 4312
+9 Toronto;S4;c;301;23;50;Let Joe use the console?;32;31|P:Joe;
+9 Toronto;S5;n;322;76;20;Everybody meets again;48|49;68;
+10 Khamulon;C1;p;311;58;168;Brann lets you in;77&48;48;Make a deal. Nobody can leave the party from here on
+10 Khamulon;C2;p;311;35;45;Talk with four masters;22;77&48;Then wait for 8 hours
+10 Khamulon;C3;p;311;34;43;Cell of the novice;23;22;He is out for a moment at about 8 o'clock
+10 Khamulon;C4;p;311;55;21;Do you surrender?;;23;The fights go on until you say yes
+10 Khamulon;C5;p;154;5;6;The cellars;;23;
+10 Khamulon;C6;p;313;26;17;Kamulos;25;23;Our bugfix: magic does not destroy the scroll any more
+11 Umajo;W1;p;240;33;37;Sojekos;291;48;
+11 Umajo;W2;p;233;25;7;Key from Zebenno;282;48;Greetings from Merdger, offer to test his mechanisms
+11 Umajo;W4;p;248;18;37;The ritual in the mine;297;48;Tom alone. Hide in the alcoves
+11 Umajo;W3;p;243;44;9;Through the workshop;;282;One switch is only there from 8 to 11 o'clock
+11 Umajo;W5;p;246;11;23;Tell Kossotto the word;298;291&297;
+12 Finale;F1;n;322;80;9;The seed;49;25&298;
+12 Finale;F2;n;302;91;28;Show the film on board;80;49;Then the guards attack. Code 1712
+12 Finale;F3;n;153;17;5;Robots, lasers and plates;37;80;
+12 Finale;F4;c;305;26;70;Colonel Priver;38|83;37;Answers 1, 2, 2, 1, 2, 1: no fight
+12 Finale;F5;n;305;26;70;The AI and the seed;83;37;

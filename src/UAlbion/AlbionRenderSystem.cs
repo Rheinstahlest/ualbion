@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UAlbion.Api.Eventing;
 using UAlbion.Core;
 using UAlbion.Core.Events;
@@ -50,8 +50,27 @@ public sealed class AlbionRenderSystem : Component, IDisposable
         // swapchain dimensions.
         var fbRender = new SimpleFramebuffer(FB_Render, 720, 480);
 
+        var fbWorld = new WorldFramebuffer(FB_World, 720, 480);
+        var fbGlow1 = new SimpleFramebuffer(FB_Glow1, 180, 120);
+        var fbGlow2 = new SimpleFramebuffer(FB_Glow2, 180, 120);
+        On<PrepareFrameEvent>(_ =>
+        {
+            uint scale = (uint)Math.Max(1, Effects?.RenderScale ?? 1);
+            if (Effects is not { HasEffects: true })
+                return;
+            fbWorld.Width = fbRender.Width * scale;
+            fbWorld.Height = fbRender.Height * scale;
+            if (!HasGlow)
+                return;
+            fbGlow1.Width = fbGlow2.Width = Math.Max(1, fbRender.Width / 4);
+            fbGlow1.Height = fbGlow2.Height = Math.Max(1, fbRender.Height / 4);
+        });
+
         _manager = RenderManagerBuilder.Create()
             .Framebuffer(FB_Render, fbRender)
+            .Framebuffer(FB_World, fbWorld)
+            .Framebuffer(FB_Glow1, fbGlow1)
+            .Framebuffer(FB_Glow2, fbGlow2)
             .Renderer(R_Sprite, new SpriteRenderer(screenFormat))
             .Renderer(R_Blended, new BlendedSpriteRenderer(screenFormat))
             .Renderer(R_Tile, new TileRenderer(screenFormat))
@@ -68,6 +87,23 @@ public sealed class AlbionRenderSystem : Component, IDisposable
             .Source(S_Etm, new EtmManager())
             .Source(S_Sky, new SkyboxManager())
             .Source(S_Debug, new ImGuiRenderable())
+            .Source(S_GlowBright, new SingleQuadSource(
+                new FullscreenQuad("GlowBright", DrawLayer.Compositing, fbWorld.Color, new System.Numerics.Vector4(0, 0, 1, 1), screenFormat)
+                { ApplyEffects = true, GlowStep = FullscreenQuad.GlowBright }))
+            .Source(S_GlowBlurX, new SingleQuadSource(
+                new FullscreenQuad("GlowBlurX", DrawLayer.Compositing, fbGlow1.Color, new System.Numerics.Vector4(0, 0, 1, 1), screenFormat)
+                { ApplyEffects = true, GlowStep = FullscreenQuad.GlowBlurX }))
+            .Source(S_GlowBlurY, new SingleQuadSource(
+                new FullscreenQuad("GlowBlurY", DrawLayer.Compositing, fbGlow2.Color, new System.Numerics.Vector4(0, 0, 1, 1), screenFormat)
+                { ApplyEffects = true, GlowStep = FullscreenQuad.GlowBlurY }))
+            .Source(S_Effects, new SingleQuadSource(
+                new FullscreenQuad(
+                    "effects",
+                    DrawLayer.Compositing,
+                    fbWorld.Color,
+                    new System.Numerics.Vector4(0, 0, 1, 1),
+                    screenFormat)
+                { ApplyEffects = true, Glow = fbGlow1.Color, Depth = fbWorld.Depth }))
             // S_Composite emits a single FullscreenQuad whose source is FB_Render's
             // color attachment. P_Composite uses R_Quad to sample it onto FB_Screen.
             .Source(S_Composite, new SingleQuadSource(
@@ -121,13 +157,85 @@ public sealed class AlbionRenderSystem : Component, IDisposable
                             })))
                 .Resources(globalProvider1)
                 .Component("c_globalUpdater", new GlobalResourceSetUpdater(globalProvider1))
+                // With effects the world is drawn into its own picture. Then the effects are applied, and the windows are drawn over it.
+                .Pass(P_World, pass =>
+                    pass
+                    .Renderers(R_Sprite, R_Blended, R_Tile, R_Etm, R_Mesh, R_Sky)
+                    .Sources(S_Sprite, S_Blended, S_Tile, S_Etm, S_Mesh, S_Sky)
+                    .Target(FB_World)
+                    .Resources(new MainPassResourceProvider(sys.GetFramebuffer(FB_World), mainCamera) { GetScale = () => Effects?.RenderScale ?? 1, IsEnabled = () => HasEffects })
+                    .Render((pass2, device, cl, set1) =>
+                    {
+                        if (!HasEffects)
+                            return;
+                        Clear(pass2, device, cl);
+                        pass2.CollectAndDraw(device, cl, set1, static x => x < DrawLayer.Info);
+                    })
+                    .Build()
+                )
+                .Pass(P_GlowBright, pass =>
+                    pass
+                    .Renderer(R_Quad)
+                    .Source(S_GlowBright)
+                    .Target(FB_Glow1)
+                    .Render(RenderGlow)
+                    .Dependency(P_World)
+                    .Build()
+                )
+                .Pass(P_GlowBlurX, pass =>
+                    pass
+                    .Renderer(R_Quad)
+                    .Source(S_GlowBlurX)
+                    .Target(FB_Glow2)
+                    .Render(RenderGlow)
+                    .Dependency(P_GlowBright)
+                    .Build()
+                )
+                .Pass(P_GlowBlurY, pass =>
+                    pass
+                    .Renderer(R_Quad)
+                    .Source(S_GlowBlurY)
+                    .Target(FB_Glow1)
+                    .Render(RenderGlow)
+                    .Dependency(P_GlowBlurX)
+                    .Build()
+                )
+                .Pass(P_Effects, pass =>
+                    pass
+                    .Renderer(R_Quad)
+                    .Source(S_Effects)
+                    .Target(FB_Render)
+                    .Render((pass2, device, cl, set1) =>
+                    {
+                        if (!HasEffects)
+                            return;
+                        Clear(pass2, device, cl);
+                        pass2.CollectAndDraw(device, cl, set1);
+                    })
+                    .Dependency(P_GlowBlurY)
+                    .Build()
+                )
                 .Pass(P_Game, pass =>
                     pass
                     .Renderers(R_Sprite, R_Blended, R_Tile, R_Etm, R_Mesh, R_Sky)
                     .Sources(S_Sprite, S_Blended, S_Tile, S_Etm, S_Mesh, S_Sky)
                     .Target(FB_Render)
                     .Resources(new MainPassResourceProvider(sys.GetFramebuffer(FB_Render), mainCamera))
-                    .Render(MainRenderFunc)
+                    .Render((pass2, device, cl, set1) =>
+                    {
+                        if (!HasEffects)
+                        {
+                            MainRenderFunc(pass2, device, cl, set1);
+                            return;
+                        }
+
+                        cl.SetFramebuffer(pass2.Target.Framebuffer);
+                        cl.SetFullViewports();
+                        cl.SetFullScissorRects();
+                        cl.ClearDepthStencil(device.IsDepthRangeZeroToOne ? 1f : 0f);
+                        pass2.CollectAndDraw(device, cl, set1, static x => x >= DrawLayer.Info);
+                    })
+                    .Dependency(P_Effects)
                     .Build()
                 )
                 .Pass(P_Composite, pass =>
@@ -252,6 +360,30 @@ public sealed class AlbionRenderSystem : Component, IDisposable
 
         manager.AddWindow(new PlaythroughCockpitWindow($"Cockpit##{manager.GetNextWindowId()}"));
         return true;
+    }
+
+    IPostEffectSource Effects => TryResolve<IPostEffectSource>();
+    bool HasEffects => Effects is { HasEffects: true };
+    bool HasGlow => Effects is { HasEffects: true } effects && (effects.Effects & 1) != 0;
+
+    void RenderGlow(RenderPass pass, GraphicsDevice device, CommandList cl, IResourceSetHolder set1)
+    {
+        if (!HasGlow)
+            return;
+
+        cl.SetFramebuffer(pass.Target.Framebuffer);
+        cl.SetFullViewports();
+        cl.SetFullScissorRects();
+        pass.CollectAndDraw(device, cl, set1);
+    }
+
+    void Clear(RenderPass pass, GraphicsDevice device, CommandList cl)
+    {
+        cl.SetFramebuffer(pass.Target.Framebuffer);
+        cl.SetFullViewports();
+        cl.SetFullScissorRects();
+        cl.ClearColorTarget(0, new RgbaFloat(_clearColour.Red, _clearColour.Green, _clearColour.Blue, _clearColour.Alpha));
+        cl.ClearDepthStencil(device.IsDepthRangeZeroToOne ? 1f : 0f);
     }
 
     void MainRenderFunc(RenderPass pass, GraphicsDevice device, CommandList cl, IResourceSetHolder set1)

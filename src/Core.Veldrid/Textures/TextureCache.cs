@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -47,6 +47,22 @@ sealed class TextureCache<T> : Component, IDisposable where T : TextureHolder
                 Dirty();
         });
         On<DestroyDeviceObjectsEvent>(_ => Dispose());
+        On<UAlbion.Core.Events.RefreshTexturesEvent>(e =>
+        {
+            lock (_syncRoot)
+            {
+                foreach (var (key, entry) in _cache.ToList())
+                {
+                    if (entry.Texture == null || !entry.Holder.TryGetTarget(out var holder) || e.Filter?.Invoke(key) == false)
+                        continue;
+                    holder.DeviceTexture = null;
+                    entry.Texture.Dispose();
+                    _cache[key] = entry with { Texture = null };
+                }
+
+                Dirty();
+            }
+        });
     }
 
     protected override void Subscribed()

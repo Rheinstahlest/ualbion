@@ -18,5 +18,10 @@ public class EventSource
     public TriggerType Trigger { get; }
     public int X { get; }
     public int Y { get; }
+
+    /// <summary>
+    /// The number of the NPC that stepped on the tile, if an NPC triggered it. 0 for the party.
+    /// </summary>
+    public int NpcNum { get; init; }
     public override string ToString() => $"ESrc({Trigger} {AssetId} @ ({X},{Y}))";
 }

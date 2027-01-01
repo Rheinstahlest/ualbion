@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UAlbion.Formats.Ids;
@@ -24,6 +24,8 @@ public class TextBlock // Logical segment of text where all glyphs share the sam
     public string Text { get => _text; set => _text = value ?? ""; }
     public InkId InkId { get; set; }
     public TextStyle Style { get; set; }
+    public float Scale { get; set; } = 1; // of the letters
+    public bool IsJoined { get; set; } // The next block belongs to the same word, so there is no gap
     public TextAlignment Alignment { get; set; }
     public TextArrangementFlags ArrangementFlags { get; set; }
     public IEnumerable<WordId> Words => _words ?? Enumerable.Empty<WordId>();

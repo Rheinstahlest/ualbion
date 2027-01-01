@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UAlbion.Game.Gui.Controls;
 using UAlbion.Game.Gui.Text;
 using UAlbion.Game.Text;
@@ -20,7 +20,7 @@ public class ConversationOption : UiElement
         Text = text;
         BlockId = blockId;
         AttachChild(
-            new Button(new UiText(text, maxWidth) { BlockFilter = blockId })
+            new Button(new UiText(text, maxWidth) { BlockFilter = blockId }.Large(30))
             {
                 // Full width, invisible except hover (then white background w/ alpha blend)
                 Theme = ButtonTheme.Frameless

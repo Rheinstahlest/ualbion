@@ -1,34 +1,79 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using UAlbion.Api.Eventing;
 using UAlbion.Core;
 using UAlbion.Core.Events;
 using UAlbion.Formats.ScriptEvents;
 using UAlbion.Game.Events;
+using UAlbion.Game.Scenes;
 using UAlbion.Game.State;
 
 namespace UAlbion.Game;
 
 public class GameClock : ServiceComponent<IClock>, IClock
 {
+    // An hour lasts about 20 seconds on the 2D maps, but 128 seconds in the 3D maps of the original: there a clock tick
+    // (1/48 hour) takes 1600 units at 10 units per 1/60 second (MAIN.EXE 0x19bf6 and 0x438b4).
+    const float SpeedFactor3D = 28.125f / 180.0f;
+
     readonly List<(AlbionTaskCore Task, float ExpiryTimeSeconds)> _activeTimers = [];
     readonly SetTimeEvent _setTimeEvent = new();
     readonly CycleCacheEvent _cycleCacheEvent = new();
     readonly FastClockEvent _fastClockEvent = new(1);
 
     AlbionTaskCore _currentUpdate;
-    float _elapsedTimeThisGameFrame;
+    double _elapsedTimeThisGameFrame;
     int _ticksRemaining;
     int _stoppedFrames;
     int _totalFastTicks;
     float _stoppedMs;
     bool _isRunning;
+    bool _startInWorld;
+    float _fastSeconds; // How long the key for fast scenes still counts as held
+    const float FastFactor = 4;
 
     public GameClock()
     {
-        On<StartClockEvent>(_ => IsRunning = true);
-        On<StopClockEvent>(_ => IsRunning = false);
+        On<StartClockEvent>(_ =>
+        {
+            if (IsPausedScene())
+            {
+                _startInWorld = true; // E.g. a message window that was opened on the map and closed when the fight had already begun
+                return;
+            }
+
+            Start();
+        });
+        On<StopClockEvent>(_ =>
+        {
+            IsRunning = false;
+            _startInWorld = false;
+        });
+        On<AbortEventChainsEvent>(_ => // A game is loaded in the middle of a cutscene
+        {
+            _currentUpdate = null;
+            _ticksRemaining = 0;
+        });
+        // The menu, the inventory, the fights and the automap block the original completely, so no time passes there
+        After<SetSceneEvent>(_ =>
+        {
+            if (IsPausedScene())
+            {
+                _startInWorld |= IsRunning;
+                IsRunning = false;
+            }
+            else if (_startInWorld)
+            {
+                _startInWorld = false;
+                Start();
+            }
+        });
         On<ToggleClockEvent>(_ => IsRunning = !IsRunning);
         On<EngineUpdateEvent>(OnEngineUpdate);
+        On<FastForwardEvent>(_ =>
+        {
+            if (ReadVar(V.Game.Ui.FastSceneKey) && (TryResolve<IEventManager>()?.IsScriptRunning == true || TryResolve<ISceneManager>()?.ActiveSceneId == UAlbion.Game.Scenes.SceneId.Combat))
+                _fastSeconds = 0.15f;
+        });
         OnAsync<WallClockTimerEvent>(StartTimer);
 
         OnAsync<GameUpdateEvent>(e =>
@@ -43,6 +88,17 @@ public class GameClock : ServiceComponent<IClock>, IClock
             return _currentUpdate.UntypedTask;
         });
     }
+
+    // Closing a menu or a window must not set the world in motion again while e.g. a question is still open.
+    // While a script waits for some time to pass (_currentUpdate) the clock has to run though.
+    void Start()
+    {
+        if (_currentUpdate != null || TryResolve<IEventManager>()?.DeferClockStart() != true)
+            IsRunning = true;
+    }
+
+    bool IsPausedScene() =>
+        TryResolve<ISceneManager>()?.ActiveSceneId is SceneId.MainMenu or SceneId.Inventory or SceneId.Combat or SceneId.Automap;
 
     public float ElapsedTime { get; private set; }
 
@@ -75,7 +131,14 @@ public class GameClock : ServiceComponent<IClock>, IClock
 
     void OnEngineUpdate(EngineUpdateEvent e)
     {
-        ElapsedTime += e.DeltaSeconds;
+        float factor = 1;
+        if (_fastSeconds > 0)
+        {
+            _fastSeconds -= e.DeltaSeconds;
+            factor = FastFactor;
+        }
+
+        ElapsedTime += e.DeltaSeconds * factor;
 
         for (int i = 0; i < _activeTimers.Count; i++)
         {
@@ -95,19 +158,18 @@ public class GameClock : ServiceComponent<IClock>, IClock
             if (state != null)
             {
                 var lastGameTime = state.Time;
-                var newGameTime = lastGameTime.AddSeconds(e.DeltaSeconds * ReadVar(V.Game.Time.GameSecondsPerSecond));
+                bool is3D = TryResolve<IMapManager>()?.Current?.MapType == UAlbion.Formats.Assets.Maps.MapType.ThreeD;
+                float gameSeconds = e.DeltaSeconds * ReadVar(V.Game.Time.GameSecondsPerSecond) * (is3D ? SpeedFactor3D : 1.0f);
+                var newGameTime = lastGameTime.AddSeconds(gameSeconds);
                 _setTimeEvent.Time = newGameTime;
-                ((IComponent) state).Receive(_setTimeEvent, this);
+                ((IComponent)state).Receive(_setTimeEvent, this);
 
                 int time = newGameTime.Day * 10000 + newGameTime.Hour * 100 + newGameTime.Minute;
 
-                // STATE-05: a single large frame delta can cross more than one boundary; fire one
-                // event per boundary actually crossed (was a single check firing at most once, so a
-                // hitch silently dropped poison/fatigue/buff ticks). Count integer boundaries via
-                // floored absolute units; cap the catch-up so a debugger pause can't storm events.
                 const int MaxCatchup = 48;
                 int minuteBoundaries = (int)((long)(newGameTime - System.DateTime.MinValue).TotalMinutes - (long)(lastGameTime - System.DateTime.MinValue).TotalMinutes);
                 int hourBoundaries = (int)((long)(newGameTime - System.DateTime.MinValue).TotalHours - (long)(lastGameTime - System.DateTime.MinValue).TotalHours);
+                int mTickBoundaries = (int)(GetMTicks(newGameTime) - GetMTicks(lastGameTime));
                 int dayBoundaries = (newGameTime.Date - lastGameTime.Date).Days;
 
                 for (int i = 0; i < minuteBoundaries && i < MaxCatchup * 60; i++)
@@ -127,14 +189,16 @@ public class GameClock : ServiceComponent<IClock>, IClock
                     GameTrace.Log.DayElapsed(time);
                     Raise(DayElapsedEvent.Instance);
                 }
+
+                for (int i = 0; i < mTickBoundaries && i < MaxCatchup && IsRunning; i++)
+                    Raise(MTickElapsedEvent.Instance);
             }
 
-            _elapsedTimeThisGameFrame += e.DeltaSeconds;
-            var tickDurationSeconds = 1.0f / ReadVar(V.Game.Time.FastTicksPerSecond);
+            _elapsedTimeThisGameFrame += e.DeltaSeconds * factor;
+            double tickDurationSeconds = 1.0 / ReadVar(V.Game.Time.FastTicksPerSecond);
 
-            // If the game was paused for a while don't try and catch up
-            if (_elapsedTimeThisGameFrame > 4 * tickDurationSeconds)
-                _elapsedTimeThisGameFrame = 4 * tickDurationSeconds;
+            if (_elapsedTimeThisGameFrame > 1.5 * tickDurationSeconds * factor)
+                _elapsedTimeThisGameFrame = 1.5 * tickDurationSeconds * factor;
 
             while (_elapsedTimeThisGameFrame >= tickDurationSeconds && IsRunning)
             {
@@ -153,6 +217,8 @@ public class GameClock : ServiceComponent<IClock>, IClock
         }
     }
 
+    static long GetMTicks(System.DateTime time) => (time - System.DateTime.MinValue).Ticks / (System.TimeSpan.TicksPerHour / 48);
+
     void RaiseTick()
     {
         GameTrace.Log.FastTick(_totalFastTicks++);
@@ -160,7 +226,7 @@ public class GameClock : ServiceComponent<IClock>, IClock
         if (_ticksRemaining <= 0)
             return;
 
-        _ticksRemaining --;
+        _ticksRemaining--;
         if (_ticksRemaining > 0)
             return;
 
@@ -171,4 +237,4 @@ public class GameClock : ServiceComponent<IClock>, IClock
         _currentUpdate = null;
         currentUpdate.Complete();
     }
-}
+}

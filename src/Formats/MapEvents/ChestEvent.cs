@@ -41,4 +41,11 @@ public class ChestEvent : MapEvent, ILockedInventoryEvent
     [EventPart("difficulty", true, (byte)0)] public byte PickDifficulty { get; private set; }
     [EventPart("open_text", true, (byte)255)] public byte OpenedText { get; private set; }
     [EventPart("unlock_text", true, (byte)255)] public byte UnlockedText { get; private set; }
+
+    /// <summary>
+    /// Something that can only be found once, e.g. seeds on a plant: never locked, the window closes by itself when it is empty, and
+    /// then the chain is switched off. In the file it is a flag (MAIN.EXE 0x58565, 0x58e94, 0x3a4b3) in the upper byte of the key,
+    /// so these events seem to have the item 256 as their key.
+    /// </summary>
+    public bool IsFoundOnce => (Key.Id & 0x100) != 0;
 }

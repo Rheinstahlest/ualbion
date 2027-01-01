@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics.CodeAnalysis;
 
 namespace UAlbion.Core.Visual;
@@ -34,7 +34,7 @@ public enum SpriteFlags : uint
     Floor          =     0x10, // On the floor rather than standing upright
     Billboard      =     0x20, // Autorotate to face the camera
     OnlyEvenFrames =     0x40, // Used for monsters etc where the odd frames are shadows
-    // 0x80 Unused
+    Figure         =     0x80, // People on the 2D maps, the light treats them differently from the ground
     Highlight      =    0x100,
     RedTint        =    0x200, // Debug Flag
     GreenTint      =    0x400, // Debug Flag
@@ -42,15 +42,14 @@ public enum SpriteFlags : uint
     DropShadow     =   0x1000, // Render the whole sprite area in black, for UI drop shadow effects
     NoBoundingBox  =   0x2000, // Make this sprite an exemption when the bounding box uniform is set.
     GradientPixels =   0x4000, // Used for large portraits on inventory screen, renders each pixel as a box with gradients.
-    //                 0x8000,
+    Haze           =   0x8000, // The distance makes it brighter instead of darker (3D cities)
     //                0x10000,
     //                0x20000,
     //                0x40000,
     //                0x80000,
     //               0x100000,
     //               0x200000,
-    //               0x400000,
-    //               0x800000
+    //               0x400000 and 0x800000: 0-3 = shadow of a cloud (with Haze) or warm light (without it), see MapObject
 
     // 0x800000 // Max flag before opacity mask
 }

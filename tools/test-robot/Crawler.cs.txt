@@ -1,0 +1,54 @@
+using System;using System.Collections.Generic;using System.IO;using System.Linq;using System.Numerics;
+using UAlbion.Api.Eventing;using UAlbion.Config;using UAlbion.Core;using UAlbion.Core.Events;using UAlbion.Formats;using UAlbion.Formats.Assets;using UAlbion.Formats.Assets.Maps;using UAlbion.Formats.Config;using UAlbion.Formats.Ids;using UAlbion.Formats.MapEvents;using UAlbion.Formats.ScriptEvents;using UAlbion.Game.Combat;using UAlbion.Game.Events;using UAlbion.Game.Input;using UAlbion.Game.Scenes;using UAlbion.Game.State;
+namespace UAlbion.Game;
+public partial class Crawler : Component {
+ public static float Speed=1; public static bool Fuzz; static Random R=new(1);
+ public static EventSource Mine; public static bool Decide(EventContext c,IEvent e,bool r){ if(!Fuzz) return r; var k=c; while(k!=null&&k.Source!=Mine) k=k.Parent; if(k==null) return r; return R.Next(2)==0?r:R.Next(2)==0; }
+ readonly string _job=Environment.GetEnvironmentVariable("CRAWL_JOB"),_out=Environment.GetEnvironmentVariable("CRAWL_OUT"); StreamWriter _w,_d; HashSet<string> _seen=new(); string _mode=""; bool Skip(string k){ k=_mode+k; if(!_seen.Add(k)) return true; _d.WriteLine(k); return false; } IEnumerator<int> _run; readonly List<string> _log=new(); int _wait;
+ public Crawler(){ if(_job==null) return; On<EngineUpdateEvent>(_=>Tick()); }
+ protected override void Subscribed(){ if(_job==null||_w!=null) return; _w=new StreamWriter(_out,true){AutoFlush=true}; if(File.Exists(_out+".done")) foreach(var l in File.ReadAllLines(_out+".done")) _seen.Add(l); _d=new StreamWriter(_out+".done",true){AutoFlush=true}; Resolve<ILogExchange>().Log+=(_,e)=>{ if(_log.Count<20000) _log.Add(e.Message??""); }; }
+ void Tick(){ try{ if(_wait-->0) return; _run??=Main().GetEnumerator(); if(_run.MoveNext()) _wait=_run.Current; else {_w.WriteLine("END"); _w.Flush(); Environment.Exit(0);} }catch(Exception ex){ _w.WriteLine("CRASH "+ex); _run=null; Environment.Exit(3);} }
+ void Ev(string s){ var e=Event.Parse(s,out var err); if(e==null){_w.WriteLine("BADEVENT "+s+" "+err);return;} Raise(e); }
+ UAlbion.Game.Entities.IMap Map=>Resolve<IMapManager>().Current; SceneId Scene=>Resolve<ISceneManager>().ActiveSceneId; int Ctx=>Resolve<IEventManager>().Contexts.Count; bool World=>Scene is SceneId.World2D or SceneId.World3D;
+ static IEnumerable<MapEventZone> GZ(object d,string n)=>(IEnumerable<MapEventZone>)typeof(BaseMapData).GetProperty(n,(System.Reflection.BindingFlags)52).GetValue(d); int _f;
+ void Pilot(){ _f++;
+  if(Scene==SceneId.Combat&&_f%6==0) Raise(new EndCombatEvent(CombatResult.Victory));
+  if(Scene==SceneId.Inventory&&_f%4==0) Ev("inv:close");
+  if(Scene==SceneId.Automap&&_f%4==0) Ev("close_window");
+  Raise(new DismissMessageEvent()); if(_f%3==0) Raise(new RespondEvent(1+R.Next(7))); if(_f%10==5&&Scene!=SceneId.MainMenu) Raise(new CloseWindowEvent()); if(_f%10==0) Raise(new AnyInputEvent(true)); }
+ IEnumerable<int> Main(){ var a=File.ReadAllLines(_job); 
+  foreach(var _ in Enumerable.Range(0,60)) yield return 0;
+  foreach(var line in a){ if(line.Trim()=="") continue; var p=line.Split('|'); // mode|save|party|maps
+   Fuzz=false; Speed=20; if(p[0]=="trace"){ _mode="trace|"+p[3]; foreach(var x in Traces(p[1],p[2],p[3])) yield return x; continue; }
+   foreach(var ms in p[3].Split(',')){ int m=int.Parse(ms); var id=new MapId(AssetType.Map,m); _mode=p[0]+p[2]+"|"; if(_seen.Contains(_mode+m)) continue; _w.WriteLine($"MAP {m} {p[0]} {p[2]}");
+    foreach(var x in Load(p,id)) yield return x;
+    if(Map?.MapId!=id){_w.WriteLine($"ISSUE {m} cannot-load now={Map?.MapId}");continue;}
+    foreach(var x in p[0]=="chains"?Chains(p,id,m):Stand(p,id,m)) yield return x; Skip(""+m);
+   } } }
+ IEnumerable<int> Load(string[] p,MapId id){ Fuzz=false; _log.Clear(); Ev("load_game "+p[1]); for(int i=0;i<8;i++) yield return 0; foreach(var x in Settle(200)) yield return x;
+  foreach(var n in p[2].Split('+')) if(n!="Tom"&&n!=""){ if(n[0]=='-') Ev("remove_party_member "+n[1..]); else Ev("add_party_member "+n); } yield return 0;
+  _w.WriteLine("PARTY "+string.Join(",",Resolve<IParty>().StatusBarOrder.Select(q=>q.Id.Id))); _log.Clear(); Raise(new TeleportEvent(id,30,30,Direction.East,255,0)); for(int i=0;i<4;i++) yield return 0; foreach(var x in Settle(400)) yield return x; Report((int)id.Id,"load"); }
+ bool _settled;
+ IEnumerable<int> Settle(int max){ int ok=0; _settled=false; for(int i=0;i<max;i++){ Speed=Ctx>0?20:1; if(Ctx==0&&World&&Resolve<IClock>().IsRunning) ok++; else {ok=0;Pilot();} if(ok>=4){_settled=true;yield break;} yield return 0; } }
+ static readonly string[] Bad=["ERROR","Error","xception","Could not","not handled","nhandled","Unable","no such","Ignoring"];
+ void Report(int m,string what){ foreach(var g in _log.Where(l=>Bad.Any(l.Contains)).Select(l=>l.Trim()).GroupBy(l=>l).Take(8)) _w.WriteLine($"ISSUE {m} {what} LOG {g.Key.Replace('\n',' ')[..Math.Min(300,g.Key.Length)]} x{g.Count()}"); }
+ void Invariants(int m,string what){ var im=Resolve<IInputManager>(); var bad=new List<string>(); if(Ctx!=0) bad.Add("chains-running:"+string.Join(";",Resolve<IEventManager>().Contexts.Select(c=>c.EventSet?.Id+":"+c.Node))); if(!World) bad.Add("scene="+Scene); else { var want=Scene==SceneId.World2D?InputMode.World2D:InputMode.World3D; if(im.InputMode!=want) bad.Add($"input={im.InputMode}({string.Join(",",im.InputModeStack)})"); if(im.InputModeStack.Count()!=1) bad.Add("inputstack="+string.Join(",",im.InputModeStack)); if(!Resolve<IClock>().IsRunning) bad.Add("clock-stopped"); if(im.MouseMode is not(MouseMode.Normal2D or MouseMode.Normal3D)) bad.Add("mouse="+im.MouseMode); }
+  if(bad.Count>0) _w.WriteLine($"ISSUE {m} {what} STATE {string.Join(" ",bad)}"); }
+ IEnumerable<int> Chains(string[] p,MapId id,int m){ var data=(BaseMapData)Map.MapData; Fuzz=Environment.GetEnvironmentVariable("NOFUZZ")==null; var S=new Dictionary<(ushort,TriggerType),(int,int,AssetId)>();
+  foreach(var z in GZ(data,"GlobalZones").Concat(GZ(data,"Zones"))) if(z?.Node!=null) foreach(var t in Enum.GetValues<TriggerType>()) if(((int)z.Trigger>>(int)t&1)!=0) S.TryAdd((z.Node.Id,t),(z.X,z.Y,id));
+  foreach(var n in data.Npcs) if(n?.Node!=null) foreach(var t in new[]{TriggerType.Normal,TriggerType.TalkTo}) if(((int)n.Triggers>>(int)t&1)!=0) S[(n.Node.Id,t)]=(0,0,n.Id);
+  var used=GZ(data,"Zones").Where(z=>z!=null).Select(z=>((int)z.X,(int)z.Y)).ToHashSet(); var nt=(from d in Enumerable.Range(2,200) from i in Enumerable.Range(2,d) select (X:i,Y:d-i+2)).FirstOrDefault(q=>q.X<data.Width-2&&q.Y<data.Height-2&&!used.Contains((q.X,q.Y))&&!used.Contains((q.X+1,q.Y))); int c=0,done=0; foreach(var ((e,t),(x,y,src)) in S.ToList()){ done++; if(Skip($"{m}:{e}:{t}")) continue;
+   if(Map?.MapId!=id||!World||!_settled){ foreach(var q in Load(p,id)) yield return q; Fuzz=Environment.GetEnvironmentVariable("NOFUZZ")==null; if(Map?.MapId!=id){_w.WriteLine($"ISSUE {m} reload-failed scene={Scene}");yield break;} c=0; }
+   data=(BaseMapData)Map.MapData; var ch=data.GetChainForEvent(e); Ev($"chain_off Clear {ch} {id}"); Ev($"party_jump {Math.Max(2,nt.X)} {Math.Max(2,nt.Y)}"); _log.Clear(); var what=$"chain{ch}:{e}:{t}@{x},{y}";
+   Mine=new EventSource(src,t,(byte)x,(byte)y); _=RaiseA(new TriggerChainEvent(data,e,Mine)); yield return 0; foreach(var q in Settle(3000)) yield return q; for(int i=0;i<2;i++) yield return 0;
+   Report(m,what); if(!_settled) _w.WriteLine($"ISSUE {m} {what} NOT-FINISHED "+string.Join(" / ",_log.TakeLast(6).Select(l=>l.Trim()))); Invariants(m,what);
+   if(++c>60){ _settled=false; } }
+  _w.WriteLine($"DONE {m} chains={done}"); }
+ static readonly string[] Ui=["text ","npc_text","party_member_text","active_member_text","start_dialogue","chest ","door ","encounter","prompt_player","teleport ","play_anim","trap ","change "];
+ IEnumerable<int> Stand(string[] p,MapId id,int m){ var L=GZ((BaseMapData)Map.MapData,"Zones").Where(z=>z?.Node!=null&&(z.Trigger&TriggerTypes.Normal)!=0).GroupBy(z=>z.Node.Id).SelectMany(g=>g.Take(2)).Select(z=>((int)z.X,(int)z.Y,(int)z.Node.Id)).ToList(); int done=0;
+  foreach(var (x,y,e) in L){ done++; if(Skip($"{m}:{x},{y}")) continue; if(Map?.MapId!=id||!World||!_settled) foreach(var q in Load(p,id)) yield return q; if(Map?.MapId!=id) yield break; Fuzz=false; _log.Clear(); Ev($"party_jump {x} {y}");
+   Speed=20; for(int i=0;i<12;i++){ if(Ctx!=0||!World) Pilot(); if(Map?.MapId!=id) break; yield return 0; }
+   var what=$"stand@{x},{y}:{e}"; foreach(var g in _log.Select(l=>l.Trim()).Where(l=>Ui.Any(l.StartsWith)).GroupBy(l=>l).Where(g=>g.Count()>=3&&!g.Key.Contains("QuickInfo")).Take(3)) _w.WriteLine($"ISSUE {m} {what} LOOP {g.Key} x{g.Count()}"); Report(m,what);
+   foreach(var q in Settle(3000)) yield return q; if(!_settled) _w.WriteLine($"ISSUE {m} {what} NOT-FINISHED"); Invariants(m,what); _settled=_settled&&_log.Count<400; }
+  _w.WriteLine($"DONE {m} stand={done}"); }
+}

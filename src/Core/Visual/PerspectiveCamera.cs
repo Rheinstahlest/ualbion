@@ -55,10 +55,56 @@ public class PerspectiveCamera : Component, ICamera
 
     public float FieldOfView { get => _fieldOfView; private set { _fieldOfView = value; _dirty = true; } }
     public float NearDistance { get => _nearDistance; private set { _nearDistance = value; _dirty = true; } }
-    public float FarDistance { get => _farDistance; private set { _farDistance = value; _dirty = true; } }
+    public float FarDistance { get => _farDistance; set { _farDistance = value; _dirty = true; } }
 
     public bool LegacyPitch { get; }
     public float AspectRatio => _viewport.X / _viewport.Y;
+
+    // The lens of the original (MAIN.EXE 0x946b0, called with 111 at 0x1a22e). The view is 360x192 pixels, the status bar
+    // is below it. A thing of the size s at the distance d is 443 * s / d pixels wide and 430 * s / d pixels high.
+    const float OriginalViewHeight = 192;
+    const float OriginalFocalX = 256 * 360 / 208f;
+    const float OriginalFocalY = 251 * OriginalViewHeight / 112f;
+    const float MaxHorizonShift = OriginalViewHeight / 2 - 3; // 0x94ac2
+    float _lensHeight;
+    float _horizonShift;
+    float _lensScale = 1;
+
+    /// <summary>The height of the visible part of the 3D view in pixels, without the status bar. 0 = don't use the lens of the original</summary>
+    public float LensHeight { get => _lensHeight; set { if (_lensHeight != value) { _lensHeight = value; _dirty = true; } } }
+
+    /// <summary>How far the horizon is below the middle of the view, in pixels of the original</summary>
+    public float HorizonShift { get => _horizonShift; set { if (_horizonShift != value) { _horizonShift = value; _dirty = true; } } }
+
+    /// <summary>1 = like the original, less = wide angle</summary>
+    public float LensScale { get => _lensScale; set { if (_lensScale != value) { _lensScale = value; _dirty = true; } } }
+
+    bool _isFreeLook;
+    const float MaxFreePitch = 1.25f;
+
+    /// <summary>Look up and down as far as you like. The original only moves the horizon a bit.</summary>
+    public bool IsFreeLook { get => _isFreeLook; set { if (_isFreeLook != value) { _isFreeLook = value; _pitch = 0; _dirty = true; } } }
+
+    bool UseOriginalLens => LegacyPitch && _lensHeight > 0;
+    float PixelScale => _lensHeight / OriginalViewHeight;
+
+    /// <summary>Half of the visible width at the distance 1</summary>
+    public float TanHalfWidth => _viewport.X / (2 * OriginalFocalX * PixelScale * _lensScale);
+
+    /// <summary>The visible height at the distance 1</summary>
+    public float TanHeight => _viewport.Y / (OriginalFocalY * PixelScale * _lensScale);
+
+    /// <summary>Where the horizon is, in pixels from the top of the window</summary>
+    public float HorizonY
+    {
+        get
+        {
+            if (_isFreeLook) // Only for the picture of the sky and the effects, the camera itself really turns
+                return (OriginalViewHeight / 2 + _horizonShift * _lensScale + MathF.Tan(_pitch) * OriginalFocalY * _lensScale) * PixelScale;
+            float shift = _horizonShift * _lensScale + MathF.Tan(_pitch) * OriginalFocalY * _lensScale;
+            return (OriginalViewHeight / 2 + Math.Clamp(shift, -MaxHorizonShift, MaxHorizonShift)) * PixelScale;
+        }
+    }
     public float Magnification { get; set; } // Ignored.
 
     public float Yaw
@@ -78,8 +124,12 @@ public class PerspectiveCamera : Component, ICamera
         get => _pitch;
         set
         {
-            _pitch = LegacyPitch
-                ? Math.Clamp(value, -0.48f, 0.48f)
+            _pitch = _isFreeLook ? Math.Clamp(value, -MaxFreePitch, MaxFreePitch) : LegacyPitch
+                ? UseOriginalLens
+                    ? Math.Clamp(value,
+                        MathF.Atan((-MaxHorizonShift - _horizonShift) / OriginalFocalY),
+                        MathF.Atan((MaxHorizonShift - _horizonShift) / OriginalFocalY))
+                    : Math.Clamp(value, -0.48f, 0.48f)
                 : Math.Clamp(value, (float)-Math.PI / 2, (float)Math.PI / 2);
 
             _dirty = true;
@@ -155,7 +205,30 @@ public class PerspectiveCamera : Component, ICamera
         _dirty = true;
     }
 
+    Matrix4x4 CalculateOriginalProjection()
+    {
+        float focalX = OriginalFocalX * PixelScale * _lensScale;
+        float focalY = OriginalFocalY * PixelScale * _lensScale;
+        var projection = MatrixUtil.CreatePerspective(
+            _isClipSpaceYInverted,
+            _useReverseDepth,
+            _depthZeroToOne,
+            2 * MathF.Atan(_viewport.Y / (2 * focalY)),
+            focalY * _viewport.X / (focalX * _viewport.Y),
+            NearDistance,
+            FarDistance);
+
+        float horizon = _isFreeLook ? (OriginalViewHeight / 2 + Math.Clamp(_horizonShift * _lensScale, -MaxHorizonShift, MaxHorizonShift)) * PixelScale : HorizonY;
+        float offset = 1 - 2 * horizon / _viewport.Y;
+        return projection * new Matrix4x4(
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, _isClipSpaceYInverted ? -offset : offset, 0, 1);
+    }
+
     Matrix4x4 CalculateProjection() =>
+        UseOriginalLens ? CalculateOriginalProjection() :
         LegacyPitch
             ? MatrixUtil.CreateLegacyPerspective(
                 _isClipSpaceYInverted,
@@ -177,7 +250,7 @@ public class PerspectiveCamera : Component, ICamera
 
     Matrix4x4 CalculateView()
     {
-        Quaternion lookRotation = Quaternion.CreateFromYawPitchRoll(Yaw, LegacyPitch ? 0f : Pitch, 0f);
+        Quaternion lookRotation = Quaternion.CreateFromYawPitchRoll(Yaw, LegacyPitch && !_isFreeLook ? 0f : Pitch, 0f);
         _lookDirection = Vector3.Transform(-Vector3.UnitZ, lookRotation);
         return Matrix4x4.CreateLookAt(_position, _position + _lookDirection, Vector3.UnitY);
     }

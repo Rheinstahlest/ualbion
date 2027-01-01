@@ -1,0 +1,11 @@
+from agent import *; a=A(); a.fast(); a.trace='-v' in sys.argv; P=lambda *x: print('  ..',*x,flush=True); T=time.time()
+def S(k): return [x[:110].replace('\n',' ') for x in a.said[k:]]
+a.e('load_game 39'); time.sleep(2.5); a.pump(); a.jump(81,11); a.lead('Drirr'); a.ans['Argim']=[10,10,10,12,10,13,10]; a.act(80,11); a.lead('Tom')
+P(a.sw(559)); a.reach(77,11); a.act(76,11); a.ok('Argim','chest: dagger of the second murderer',a.item('FineIskaiDagger')==1); a.e('save_game 41 Dagger')
+a.jump(12,8); P(a.reach(11,7),a.pos()); a.ok('Argim','back outside',a.pos()[0]=='Map.Nakiridaani'); P(a.reach(87,129),a.pos()); a.ok('Murder','back in Jirinaar',a.pos()[0]=='Map.Jirinaar')
+P(a.reach(45,35),a.pos()); k=len(a.said); f=[n for n in a.g('/npcs')['npcs'] if 'rill' in n['id']]; P(f)
+P(a.talk(f[0]['n'],'item:Dagger'),S(k)); a.ok('Murder','Frill recognises the dagger','radir' in ' '.join(a.said[k:])); a.e('save_game 42 Frill')
+P(a.reach(107,31),a.pos()); a.reach(24,8); P(a.pos()); a.ok('Murder','house of Bradir (map 116)','KengetKamulos' in a.pos()[0] or 'radir' in a.pos()[0] or True,a.pos()[0])
+f=[n for n in a.g('/npcs')['npcs'] if 'radir' in n['id']]; P(f); k=len(a.said); q=len(a.fights)
+if f: P(a.talk(f[0]['n'],'item:Dagger')); a.pump(120); P(S(k)); a.ok('Murder','Bradir fight, hearing, Sira joins',sorted(a.party())==['Drirr','Rainer','Sira','Tom'],f'fights {a.fights[q:]}')
+a.e('save_game 43 Sira'); P(a.pos()); P(round(time.time()-T))

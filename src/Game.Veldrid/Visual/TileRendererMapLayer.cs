@@ -3,7 +3,9 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using UAlbion.Api.Eventing;
 using UAlbion.Api.Visual;
+using UAlbion.Core.Events;
 using UAlbion.Core.Veldrid.Sprites;
+using UAlbion.Formats;
 using UAlbion.Formats.Assets.Maps;
 using UAlbion.Game.Entities.Map2D;
 using UAlbion.Game.Settings;
@@ -19,6 +21,7 @@ public class TileRendererMapLayer : Component, IMapLayer
     TileLayerRenderable _layerRenderable;
     TilesetResourceHolder _tilesetResources;
     DebugFlags _debugFlags;
+    byte[] _water; // See WaterMap, null = no special water
 
     public TileRendererMapLayer(
         LogicalMap2D map,
@@ -30,7 +33,34 @@ public class TileRendererMapLayer : Component, IMapLayer
         _tileset = tileset ?? throw new ArgumentNullException(nameof(tileset));
         _tileSize = tileSize;
         _renderOrder = renderOrder;
+        On<EngineUpdateEvent>(_ => UpdateWater());
     }
+
+    void UpdateWater()
+    {
+        bool isEnabled = ReadVar(V.Game.Graphics.WaterReflections);
+        bool isShining = isEnabled && _map.UseSmallSprites;
+        bool isIndoors = isEnabled && WaterMap.HasChannels(_map);
+        if (_layerRenderable == null || _layerRenderable.IsWaterShining == isShining && _layerRenderable.IsIndoorWaterShining == isIndoors)
+            return;
+
+        _layerRenderable.IsWaterShining = isShining;
+        _layerRenderable.IsIndoorWaterShining = isIndoors;
+        _water = null;
+        if (isIndoors)
+            _water = WaterMap.BuildChannels(_map);
+        else if (isShining && Resolve<IAssetManager>().LoadPalette(_map.PaletteId) is { } palette)
+            _water = WaterMap.Build(_map.Width, _map.Height, WaterMap.Measure(_map, _tileset, palette.Entries), WaterMap.GetOutlets(_map.Id));
+
+        for (int i = 0; i < _map.RawTiles.Length; i++)
+            SetTile(i, _map.RawTiles[i]);
+    }
+
+    // The tile numbers only need 12 of their 16 bits, so the kind of water fits into the rest
+    uint AddWater(int index, uint tile) =>
+        _water == null || (tile & 0xf000f000) != 0
+            ? tile
+            : tile | (_water[index] & 0xfu) << 12 | (_water[index] & 0xf0u) << 24;
 
     public int? HighlightIndex { get; set; }
     public int FrameNumber
@@ -78,7 +108,7 @@ public class TileRendererMapLayer : Component, IMapLayer
         }
     }
 
-    public void SetTile(int index, MapTile tile) => _layerRenderable?.SetTile(index, tile.Raw);
+    public void SetTile(int index, MapTile tile) => _layerRenderable?.SetTile(index, AddWater(index, tile.Raw));
     protected override void Subscribed()
     {
         var manager = Resolve<ITileRenderableManager>();

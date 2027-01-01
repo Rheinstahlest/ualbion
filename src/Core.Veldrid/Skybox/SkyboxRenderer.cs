@@ -114,6 +114,16 @@ struct SkyboxUniformInfo // Length must be multiple of 16
     [Uniform("uPitch")] public float uPitch;  // 8
     [Uniform("uVisibleProportion")] public float uVisibleProportion;  // 12
     [Uniform("uYawScale")] public float uYawScale;   // 16 (#54: texture-units of horizontal pan per radian of yaw)
+
+    // Only for the view of the original (uTanHalfWidth > 0)
+    [Uniform("uTanHalfWidth")] public float uTanHalfWidth;
+    [Uniform("uTilesPerRadian")] public float uTilesPerRadian;
+    [Uniform("uTop")] public float uTop;
+    [Uniform("uInverseHeight")] public float uInverseHeight;
+    [Uniform("uColour")] public float uColour;
+    [Uniform("uUnused1")] public float uUnused1;
+    [Uniform("uUnused2")] public float uUnused2;
+    [Uniform("uUnused3")] public float uUnused3;
 }
 
 [SuppressMessage("Microsoft.Naming", "CA1812:AvoidUninstantiatedInternalClasses", Justification = "Used for code generation")]

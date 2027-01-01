@@ -23,7 +23,8 @@ public class Conversation : GameComponent
     static readonly Vector2 ConversationPositionLeft = new(20, 20); // For 'give item' transitions
     static readonly Vector2 ConversationPositionRight = new(335, 20);
 
-    readonly PartyMemberId _partyMemberId;
+    PartyMemberId _partyMemberId;
+    ConversationParticipantLabel _speakerLabel;
     readonly ICharacterSheet _npc;
     readonly Dictionary<WordId, WordStatus> _topics = [];
 
@@ -34,17 +35,54 @@ public class Conversation : GameComponent
     ConversationItemWindow _itemWindow;
     bool _done;
 
+    // Dialogue state as kept by MAIN.EXE (0x3a4d7, 0x461cc): the last spoken text can bring its own answers
+    // (blocks 10+) once, a menu text offers its answers every time, and a StandardOptions text can replace the standard questions (blocks 0-5).
+    IText _pendingText;
+    ushort _pendingSubId;
+    bool _pendingExclusive;
+    IText _menuText;
+    ushort _menuSubId;
+    bool _menuExclusive;
+    IText _standardText;
+
     public Conversation(PartyMemberId partyMemberId, ICharacterSheet npc)
     {
         On<EndDialogueEvent>(_ => Close());
         On<UnloadMapEvent>(_ => Close());
         On<DataChangeEvent>(OnDataChange);
+        On<ExecuteEvent>(OnExecute);
 
         _partyMemberId = partyMemberId;
         _npc = npc ?? throw new ArgumentNullException(nameof(npc));
     }
 
     void Close() => _done = true;
+
+    /// <summary>Another member of the party goes on with the conversation (MAIN.EXE 0x35635)</summary>
+    public void ChangeSpeaker(PartyMemberId id)
+    {
+        if (id == _partyMemberId || !_optionsWindow.IsActive)
+            return;
+
+        var game = Resolve<IGameState>();
+        var sheet = game.GetSheet(id.ToSheet());
+        if (id == Base.PartyMember.Mellthas)
+        {
+            Raise(new DescriptionTextEvent(_tf.Format(Base.SystemText.PartyPopup_MellthasCannotSpeak)));
+            return;
+        }
+
+        if ((sheet.Languages & _npc.Languages) == 0)
+        {
+            Raise(new DescriptionTextEvent(_tf.Format(Base.SystemText.MapPopup_ThesePeopleDoNotSpeakTheSameLanguage)));
+            return;
+        }
+
+        _partyMemberId = id;
+        _speakerLabel.Remove();
+        _speakerLabel = AttachChild(new ConversationParticipantLabel(sheet, false));
+        Raise(new SetPartyLeaderEvent(id, 3, 0));
+    }
 
     protected override void Subscribed()
     {
@@ -62,7 +100,8 @@ public class Conversation : GameComponent
             foreach (var word in game.DiscoveredWords)
                 _topics.TryAdd(word, WordStatus.Mentioned);
 
-        AttachChild(new ConversationParticipantLabel(sheet, false));
+        RemoveAllChildren(); // A shop was open in the meantime: the conversation goes on afterwards
+        _speakerLabel = AttachChild(new ConversationParticipantLabel(sheet, false));
         AttachChild(new ConversationParticipantLabel(_npc, true));
 
         _textWindow = dialogs.AddDialog(depth => new ConversationTextWindow(depth));
@@ -73,6 +112,9 @@ public class Conversation : GameComponent
 
     (IText, BlockId?, BlockId)[] BuildStandardOptions()
     {
+        if (_standardText != null)
+            return BuildCustomStandardOptions(_standardText);
+
         var options = new List<(IText, BlockId?, BlockId)>
         {
             (_tf.Format(Base.SystemText.Dialog_WhatDoYouKnowAbout), null, BlockId.QueryWord),
@@ -95,6 +137,63 @@ public class Conversation : GameComponent
         return options.ToArray();
     }
 
+    // A character's own wording of the standard questions. Only the ones that the text contains are offered.
+    (IText, BlockId?, BlockId)[] BuildCustomStandardOptions(IText text)
+    {
+        var options = new List<(IText, BlockId?, BlockId)>();
+        void Add(int block, BlockId result)
+        {
+            if (HasBlock(text, block))
+                options.Add((text, (BlockId)block, result));
+        }
+
+        if (!_npc.EventSetId.IsNone)
+            Add(5, BlockId.Profession);
+        Add(0, BlockId.QueryWord);
+        Add(1, BlockId.QueryItem);
+
+        if (HasAction(ActionType.AskToJoin))
+            options.Add((_tf.Format(Base.SystemText.Dialog_WouldYouLikeToJoinUs), null, BlockId.AskToJoin));
+
+        if (HasAction(ActionType.AskToLeave))
+        {
+            if (HasBlock(text, 3)) Add(3, BlockId.AskToLeave);
+            else options.Add((_tf.Format(Base.SystemText.Dialog_IWouldLikeYouToLeaveUs), null, BlockId.AskToLeave));
+        }
+
+        if (HasBlock(text, 4)) Add(4, BlockId.Farewell);
+        else options.Add((_tf.Format(Base.SystemText.Dialog_ItsBeenNiceTalkingToYou), null, BlockId.Farewell));
+
+        return options.ToArray();
+    }
+
+    static bool HasBlock(IText text, int block) => text.GetBlocks().Any(x => (int)x.BlockId == block);
+
+    static (IText, BlockId?, BlockId)[] BuildAnswers(IText text) =>
+        text.GetBlocks()
+            .Where(x => (int)x.BlockId >= 10)
+            .Select(x => x.BlockId)
+            .Distinct()
+            .Select(x => (text, (BlockId?)x, x))
+            .ToArray();
+
+    void SetPending(IText text, ushort subId, bool exclusive)
+    {
+        _pendingText = text;
+        _pendingSubId = subId;
+        _pendingExclusive = exclusive;
+    }
+
+    static List<(IText, BlockId?, BlockId)> BuildExclusiveOptions(IText text)
+    {
+        var options = new List<(IText, BlockId?, BlockId)>();
+        if (HasBlock(text, 0)) options.Add((text, (BlockId)0, BlockId.QueryWord));
+        if (HasBlock(text, 1)) options.Add((text, (BlockId)1, BlockId.QueryItem));
+        if (HasBlock(text, 3)) options.Add((text, (BlockId)3, BlockId.AskToLeave));
+        if (HasBlock(text, 4)) options.Add((text, (BlockId)4, BlockId.Farewell));
+        return options;
+    }
+
     // True when the conversing NPC's event set (or word set) has a chain headed by this
     // action type with the default block/argument (AskToJoin/AskToLeave carry neither).
     bool HasAction(ActionType type)
@@ -111,15 +210,24 @@ public class Conversation : GameComponent
     public async AlbionTask Run()
     {
         await TriggerAction(ActionType.StartDialogue, 0, AssetId.None);
-        var standardOptions = BuildStandardOptions();
 
         while (!_done)
         {
             if (_optionsWindow.IsActive || !IsSubscribed)
                 return;
 
-            var blockId = await _optionsWindow.GetOption(null, standardOptions);
-            if (await BlockClicked(blockId))
+            var (source, subId, exclusive) = _pendingText != null
+                ? (_pendingText, _pendingSubId, _pendingExclusive)
+                : (_menuText, _menuSubId, _menuExclusive);
+            SetPending(null, 0, false);
+
+            var answers = source == null ? null : BuildAnswers(source);
+            var standardOptions = exclusive ? BuildExclusiveOptions(source).ToArray() : BuildStandardOptions();
+            if (answers is not { Length: > 0 } && standardOptions.Length == 0) // Don't trap the player in an empty menu
+                standardOptions = BuildStandardOptions();
+
+            var blockId = await _optionsWindow.GetOption(answers, standardOptions);
+            if (await BlockClicked(blockId, subId))
                 break;
         }
     }
@@ -170,6 +278,16 @@ public class Conversation : GameComponent
                         // the chain, which may be a different id and leave the clicked row Mentioned.
                         if (triggered)
                             _topics[wordId] = WordStatus.Discussed;
+                        else if (!await TriggerAnyArgument(ActionType.Unk2)) // Reply for words without an answer
+                            await ShowSystemReply(IsPartyMember
+                                ? Base.SystemText.Dialog_ICantTellYouAnythingAboutThisTom
+                                : Base.SystemText.Dialog_ICannotSayAnythingAboutThis);
+                    }
+                    else if (_topicsWindow.WasUnknownWordEntered && !await TriggerAnyArgument(ActionType.Unk9)) // Reply for unknown words
+                    {
+                        await ShowSystemReply(IsPartyMember
+                            ? Base.SystemText.Dialog_IDontUnderstandThatTom
+                            : Base.SystemText.Dialog_IDontUnderstandThat);
                     }
                     break;
                 }
@@ -203,6 +321,7 @@ public class Conversation : GameComponent
                     // the item id — try the item's own class first, then the wildcard.
                     var pickedItem = Assets.LoadItem(itemId);
                     byte itemClass = (byte)(pickedItem?.TypeId ?? 0);
+                    _shownItem = itemId;
                     bool handled = await TriggerAction(ActionType.AskAboutItem, itemClass, itemId)
                                 || await TriggerAction(ActionType.AskAboutItem, 255, itemId)
                                 || await TriggerAction(ActionType.AskAboutItem, 0, itemId);
@@ -274,16 +393,36 @@ public class Conversation : GameComponent
 
     protected override void Unsubscribed()
     {
+        if (_textWindow == null) // Already closed, e.g. by loading a game during the conversation
+            return;
+
         _textWindow.Remove();
         _topicsWindow.Remove();
         _optionsWindow.Remove();
+        _itemWindow.Remove();
 
         _textWindow = null;
         _topicsWindow = null;
         _optionsWindow = null;
+        _itemWindow = null;
 
         Raise(new PopInputModeEvent());
     }
+
+    bool IsPartyMember => _npc.Id.Type == AssetType.PartySheet;
+
+    async AlbionTask ShowSystemReply(TextId textId)
+    {
+        _textWindow.Show(_tf.Ink(Base.Ink.Yellow).Format(textId), BlockId.MainText);
+        await _textWindow.Closed();
+    }
+
+    // The text belongs to the event chain that is running, which can come from the word set that several
+    // people share (e.g. the crew of the Toronto) rather than from the person's own event set.
+    StringSetId TextSource =>
+        Context is EventContext { EventSet: { } set } && set.Id.Type == AssetType.EventSet
+            ? set.StringSetId
+            : _npc.EventSetId.ToEventText();
 
     void DiscoverTopics(IEnumerable<WordId> topics)
     {
@@ -306,64 +445,45 @@ public class Conversation : GameComponent
             case TextLocation.Conversation:
             case TextLocation.NoPortrait:
                 {
-                    var text = _tf.Ink(Base.Ink.Yellow).Format(mapTextEvent.ToId(_npc.EventSetId.ToEventText()));
+                    var text = _tf.Ink(Base.Ink.Yellow).Format(mapTextEvent.ToId(TextSource));
                     var topics = text.GetBlocks().SelectMany(x => x.Words);
                     DiscoverTopics(topics);
-                    _textWindow.Show(text, null);
+                    if (mapTextEvent.Location == TextLocation.Conversation)
+                        SetPending(text, mapTextEvent.SubId, false);
+
+                    // The answers are offered in the options window, not in the spoken text
+                    _textWindow.Show(text, HasBlock(text, (int)BlockId.MainText) ? BlockId.MainText : null);
                     await _textWindow.Closed();
                     return;
                 }
 
+            // Sets the menu that comes back after every answer until another text replaces it. The text itself
+            // isn't shown: it is normally the one that has just been spoken. Type 12 has no standard questions.
             case TextLocation.ConversationOptions:
+            case (TextLocation)12:
                 {
-                    var text = _tf.Ink(Base.Ink.Yellow).Format(mapTextEvent.ToId(_npc.EventSetId.ToEventText()));
-                    DiscoverTopics(text.GetBlocks().SelectMany(x => x.Words));
-                    // Show ONLY the NPC's spoken line (BlockId.MainText) in the text window. A null
-                    // filter rendered EVERY block — including the numbered response blocks (>0) that
-                    // belong in the options window — so the player's choices were duplicated into the
-                    // NPC popup (the reported "answers appear in the dialogue text" repetition).
-                    _textWindow.Show(text, BlockId.MainText);
-                    // Note: Not waiting for the user to click, as this should be the same text as the last event, but with options
+                    _menuText = mapTextEvent.SubId == 255
+                        ? null
+                        : _tf.Ink(Base.Ink.Yellow).Format(mapTextEvent.ToId(TextSource));
+                    _menuSubId = mapTextEvent.SubId;
+                    _menuExclusive = mapTextEvent.Location != TextLocation.ConversationOptions;
 
-                    var options = text.GetBlocks()
-                        .Where(x => x.BlockId > 0)
-                        .Select(x => x.BlockId)
-                        .Distinct()
-                        .Select(x => (text, (BlockId?)x, x))
-                        .ToArray();
-
-                    var standardOptions = BuildStandardOptions();
-
-                    var blockId = await _optionsWindow.GetOption(options, standardOptions);
-                    if (await BlockClicked(blockId, mapTextEvent.SubId))
-                        Close();
-
+                    if (_menuText != null)
+                        DiscoverTopics(_menuText.GetBlocks().SelectMany(x => x.Words));
                     return;
                 }
 
+            // Shows the text, then offers only the answers that it contains
             case TextLocation.ConversationQuery:
                 {
-                    var text = _tf.Ink(Base.Ink.Yellow).Format(mapTextEvent.ToId(_npc.EventSetId.ToEventText()));
-
+                    var text = _tf.Ink(Base.Ink.Yellow).Format(mapTextEvent.ToId(TextSource));
                     DiscoverTopics(text.GetBlocks().SelectMany(x => x.Words));
+                    SetPending(text, mapTextEvent.SubId, true);
 
                     // MainText only — keep the numbered response blocks out of the NPC text popup
-                    // (they're shown as selectable options below).
                     _textWindow.Show(text, BlockId.MainText);
                     await _textWindow.Closed();
-
-                    var options = text.GetBlocks()
-                        .Where(x => x.BlockId > 0)
-                        .Select(x => x.BlockId)
-                        .Distinct()
-                        .Select(x => (text, (BlockId?)x, x))
-                        .ToArray();
-
-                    var blockId = await _optionsWindow.GetOption(options, null);
-                    if (await BlockClicked(blockId, mapTextEvent.SubId))
-                        Close();
-
-                    break;
+                    return;
                 }
 
             case TextLocation.StandardOptions:
@@ -372,6 +492,9 @@ public class Conversation : GameComponent
                     // the chain continues (showing the greeting text etc.) and the standard options
                     // menu is presented afterwards (see Run()'s loop). Blocking here swallowed the
                     // player's first click and hid the greeting until after a click.
+                    _standardText = mapTextEvent.SubId == 255
+                        ? null
+                        : _tf.Format(mapTextEvent.ToId(TextSource));
                     return;
                 }
         }
@@ -407,6 +530,36 @@ public class Conversation : GameComponent
         // TXT-04: the "Discussed" mark is applied by the caller against the CLICKED topic key, not
         // here against the (possibly different) homonym that owned the chain.
         return await TriggerAction(ActionType.Word, 0, wordId);
+    }
+
+    ItemId _shownItem; // Not given to the other person yet
+
+    // The other person takes the item that is shown, e.g. the music crystal for Argim (MAIN.EXE 0x4714c, 0x472a8)
+    void OnExecute(ExecuteEvent e)
+    {
+        if (_shownItem.IsNone || e.Unk1 != 0)
+            return;
+
+        var item = _shownItem;
+        _shownItem = ItemId.None;
+        Raise(new ChangeItemEvent(new TargetId(AssetType.PartyMember, _partyMemberId.Id), item, NumericOperation.SubtractAmount, 1));
+    }
+
+    // For actions that have no meaningful argument
+    async AlbionTask<bool> TriggerAnyArgument(ActionType type)
+    {
+        foreach (var setId in new[] { _npc.EventSetId, _npc.WordSetId })
+        {
+            var set = setId.IsNone ? null : Assets.LoadEventSet(setId);
+            if (set == null)
+                continue;
+
+            foreach (var x in set.Chains)
+                if (set.Events[x].Event is ActionEvent action && action.ActionType == type)
+                    return await TriggerAction(type, action.Block, action.Argument);
+        }
+
+        return false;
     }
 
     static ushort? FindActionChain(EventSet set, ActionType type, byte block, AssetId argument)

@@ -1,3 +1,4 @@
+using UAlbion.Formats.Ids;
 using UAlbion.Api.Eventing;
 using UAlbion.Formats.Assets.Maps;
 
@@ -23,4 +24,7 @@ public class TriggerMapTileEvent : Event, IVerboseEvent
     [EventPart("type")] public TriggerType Type { get; private set; }
     [EventPart("x")] public int X { get; private set; }
     [EventPart("y")] public int Y { get; private set; }
+
+    /// <summary>The item that is used on the tile (only for UseItem). If there is none then it is the one in the hand.</summary>
+    public ItemId UsedItem { get; init; }
 }

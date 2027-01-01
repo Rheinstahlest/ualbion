@@ -1,0 +1,11 @@
+using System;using System.Collections.Generic;using System.IO;using System.Linq;using UAlbion.Api.Eventing;using UAlbion.Config;using UAlbion.Formats.Assets.Maps;using UAlbion.Formats.Ids;using UAlbion.Formats.MapEvents;using UAlbion.Game.State;using UAlbion.Game.Events;
+namespace UAlbion.Game;
+public partial class Crawler {
+ static List<int> Trace; static readonly HashSet<int> Stub=new(){1,2,3,4,5,6,8,9,10,11,15,17,18,20,21,23,24,26,27,28,29};
+ public static bool Visit(EventContext c){ if(Trace==null) return false; var k=c; while(k!=null&&k.Source!=Mine) k=k.Parent; if(k==null) return false; if(Trace.Count>300){c.Node=null;return true;} if(c.EventSet?.Id!=Mine.AssetId) return false; Trace.Add(c.Node.Id);
+  if(c.Node.Event is IMapEvent e&&Stub.Contains((int)e.EventType)){ c.Node=c.Node.Next; return true;} if(c.Node.Event is PromptPlayerEvent or PromptPlayerNumericEvent){ Trace.Add(-1); c.Node=null; return true;} return false; }
+ IEnumerable<int> Traces(string save,string file,string party){ int cur=0; foreach(var line in File.ReadAllLines(file)){ var f=line.Split('|'); int m=int.Parse(f[0]); var id=new MapId(AssetType.Map,m); if(Skip(string.Join("|",f.Take(6)))) continue;
+   if(cur!=m||Map?.MapId!=id||!World){ foreach(var q in Load(new[]{"",save,party,""},id)) yield return q; cur=m; if(Map?.MapId!=id){ _w.WriteLine($"NOLOAD {m}"); continue; } }
+   foreach(var a in f[6].Split(',',StringSplitOptions.RemoveEmptyEntries)){ var kv=a.Split('='); Raise(new SwitchEvent(kv[1]=="1"?SwitchOperation.Set:SwitchOperation.Clear,new SwitchId(AssetType.Switch,int.Parse(kv[0])),0)); }
+   var data=(BaseMapData)Map.MapData; Trace=new(); Mine=new EventSource(id,(TriggerType)int.Parse(f[3]),int.Parse(f[1]),int.Parse(f[2])); _=RaiseA(new TriggerChainEvent(data,ushort.Parse(f[4]),Mine)); int n=0; while(Ctx!=0&&n++<60){ Pilot(); yield return 0; } _w.WriteLine("T"+party+"|"+string.Join("|",f.Take(6))+"|"+string.Join(",",Trace)+(Ctx!=0?"|BUSY":"")); Trace=null; if(Ctx!=0) cur=0; if(++_f%40==0) yield return 0; } }
+}

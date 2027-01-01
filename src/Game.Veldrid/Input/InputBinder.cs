@@ -8,7 +8,10 @@ using UAlbion.Core.Veldrid.Events;
 using UAlbion.Formats.Config;
 using UAlbion.Formats.Ids;
 using UAlbion.Game.Events;
+using UAlbion.Game.Events.Inventory;
 using UAlbion.Game.Input;
+using UAlbion.Game.Scenes;
+using UAlbion.Game.State;
 
 namespace UAlbion.Game.Veldrid.Input;
 
@@ -18,6 +21,7 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
 
     readonly BindingSet _bindings = new();
     readonly HashSet<Key> _pressedKeys = [];
+    bool _scriptRunning;
     MapId _mapId = Base.Map.TestMapIskai;
 
     public bool IsAltPressed => _pressedKeys.Contains(Key.LeftAlt) || _pressedKeys.Contains(Key.RightAlt);
@@ -27,6 +31,13 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
     public InputBinder()
     {
         On<KeyboardInputEvent>(OnKeyboard);
+        On<MouseInputEvent>(e =>
+        {
+            for (int i = 0; i < e.MouseEvents.Count; i++)
+                if (e.MouseEvents[i].Down)
+                    Raise(new AnyInputEvent(true));
+        });
+        On<ScriptRunningEvent>(e => _scriptRunning = e.IsRunning);
         On<RebindInputEvent>(_ => Rebind());
         On<LoadMapEvent>(e => _mapId = e.MapId);
         On<AssetUpdatedEvent>(e =>
@@ -110,6 +121,31 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
         }
     }
 
+    // Things for testing that nobody should start by accident
+    static readonly string[] DeveloperActions =
+    [
+        "noclip", "toggle_clock", "update ", "debug_", "!load", "load_map_prompt", "new_game", "push_scene Editor", "engine_flag",
+        "toggle_underlay", "toggle_overlay", "camera_move", "e:run_renderdoc", "push_mouse_mode", "show_cockpit", "eng:layout"
+    ];
+
+    static bool IsDeveloperAction(string action) => Array.Exists(DeveloperActions, x => action.StartsWith(x, StringComparison.OrdinalIgnoreCase));
+
+    // If some event should ever hang then the menu can still be opened by pressing the key several times
+    readonly Queue<DateTime> _blockedPresses = new();
+    bool IsPressedAgain()
+    {
+        var now = DateTime.UtcNow;
+        _blockedPresses.Enqueue(now);
+        while (_blockedPresses.Count > 0 && now - _blockedPresses.Peek() > TimeSpan.FromSeconds(3))
+            _blockedPresses.Dequeue();
+
+        if (_blockedPresses.Count < 5)
+            return false;
+
+        _blockedPresses.Clear();
+        return true;
+    }
+
     static bool IsModifier(Key key) =>
         key switch
         {
@@ -140,10 +176,13 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
             if (IsModifier(keyEvent.Physical))
                 continue;
 
+            Raise(new AnyInputEvent(false));
+
             var binding = new KeyBinding(keyEvent.Physical, keyEvent.Modifiers);
+            if (inputManager.InputMode == InputMode.TextEntry)
+                continue; // The keys belong to the text, e.g. space must not close the window behind it
+
             var mode = _bindings.ContainsKey(inputManager.InputMode) ? inputManager.InputMode : InputMode.Global;
-            if (mode == InputMode.TextEntry)
-                continue;
 
             if (!_bindings[mode].TryGetValue(binding, out var action))
                 if (!_bindings[InputMode.Global].TryGetValue(binding, out action))
@@ -152,6 +191,12 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
             action = action.Trim();
             if (action.StartsWith('+')) // Continuous actions are handled later
                 continue;
+
+            if (IsDeveloperAction(action) && !ReadVar(V.Game.Ui.DeveloperKeys))
+            {
+                Info($"{keyEvent.Physical}: \"{action}\" is only available with the developer keys");
+                continue;
+            }
 
             if (action == "!loadprevmap")
             {
@@ -168,6 +213,36 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
             }
 
             var actionEvent = Event.Parse(action, out var error);
+            if (_scriptRunning && actionEvent is PushSceneEvent { SceneId: SceneId.MainMenu })
+            {
+                // The original doesn't open the menu in the middle of a cutscene either. But at least the text can be closed.
+                Info($"{keyEvent.Physical}: no menu during a cutscene");
+                Raise(new DismissMessageEvent());
+                continue;
+            }
+
+            if (inputManager.InputMode is InputMode.World2D or InputMode.World3D
+                && actionEvent is PushSceneEvent { SceneId: SceneId.MainMenu } or SaveGameEvent
+                && TryResolve<IEventManager>() is { Contexts.Count: > 0 }
+                && !IsPressedAgain())
+            {
+                // The original doesn't open the menu while a text or a question is open. The rest of the events would be lost in the saved game.
+                Info($"{keyEvent.Physical}: not while events are running");
+                Raise(new DismissMessageEvent());
+                continue;
+            }
+
+            if (actionEvent is PushSceneEvent { SceneId: SceneId.MainMenu } && TryResolve<IGameState>() is { Loaded: false })
+                continue; // The menu comes by itself after the video
+
+            if (actionEvent is InventoryOpenEvent or InventoryOpenPositionEvent
+                && TryResolve<IEventManager>() is { Contexts.Count: > 0 })
+            {
+                // Nor the inventory during cutscenes and texts: the scene would go on behind it
+                Info($"{keyEvent.Physical}: no inventory during a scene or a text");
+                continue;
+            }
+
             Raise(actionEvent ?? new LogEvent(LogLevel.Error, $"The action \"{action}\" could not be parsed: {error}"));
         }
 
@@ -182,6 +257,9 @@ public class InputBinder : GameServiceComponent<IInputBinder>, IInputBinder
 
             action = action.Trim();
             if (!action.StartsWith('+'))
+                continue;
+
+            if (IsDeveloperAction(action[1..]) && !ReadVar(V.Game.Ui.DeveloperKeys))
                 continue;
 
             var actionEvent = Event.Parse(action[1..], out _);

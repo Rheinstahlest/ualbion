@@ -54,6 +54,9 @@ public sealed class EtmRenderer : Component, IRenderer, IDisposable
         if (renderable is not EtmWindow window)
             throw new ArgumentException($"{GetType().Name} was passed renderable of unexpected type {renderable?.GetType().Name ?? "null"}", nameof(renderable));
 
+        if (window.ActiveCount == 0 || window.ActiveInstances.DeviceBuffer == null)
+            return;
+
         var tilemap = window.Tilemap;
         cl.PushDebugGroup(tilemap.Name);
 
@@ -65,10 +68,10 @@ public sealed class EtmRenderer : Component, IRenderer, IDisposable
         cl.SetGraphicsResourceSet(1, renderPassSet.ResourceSet);
         cl.SetGraphicsResourceSet(2, tilemap.ResourceSet.ResourceSet);
         cl.SetVertexBuffer(0, _vertexBuffer.DeviceBuffer);
-        cl.SetVertexBuffer(1, tilemap.TileBuffer);
+        cl.SetVertexBuffer(1, window.ActiveInstances.DeviceBuffer);
         cl.SetIndexBuffer(_indexBuffer.DeviceBuffer, IndexFormat.UInt16);
 
-        cl.DrawIndexed((uint)Cube.Indices.Length, (uint)tilemap.Tiles.Length, 0, 0, 0);
+        cl.DrawIndexed((uint)Cube.Indices.Length, (uint)window.ActiveCount, 0, 0, 0);
         cl.PopDebugGroup();
     }
 
@@ -130,8 +133,18 @@ public struct DungeonTileMapProperties : IUniformFormat
     // #39: distance fog. x = start distance, y = end (full-fog) distance, z = enable (0/1), w = pad.
     // Lands at std140 offset 96 (16-aligned) so it doesn't disturb the existing field offsets.
     [Uniform("uFog")]               public Vector4 Fog { get; set; }
-    // #33: synthetic bump/relief. x = strength (0 = off); yzw unused. Offset 112 (16-aligned).
+    // x = optional effects (1 = relief, 2 = torch light, 4 = shadows in corners, 8 = light from lamps, 16 = the map has
+    // ceilings), yzw = darkness of the dungeons. Offset 112 (16-aligned).
     [Uniform("uShade")]             public Vector4 Shade { get; set; }
+    // Shadows below people and things: x, z, radius, strength
+    [Uniform("uFigure0")] public Vector4 Figure0 { get; set; }
+    [Uniform("uFigure1")] public Vector4 Figure1 { get; set; }
+    [Uniform("uFigure2")] public Vector4 Figure2 { get; set; }
+    [Uniform("uFigure3")] public Vector4 Figure3 { get; set; }
+    [Uniform("uFigure4")] public Vector4 Figure4 { get; set; }
+    [Uniform("uFigure5")] public Vector4 Figure5 { get; set; }
+    [Uniform("uFigure6")] public Vector4 Figure6 { get; set; }
+    [Uniform("uFigure7")] public Vector4 Figure7 { get; set; }
 
     public DungeonTileMapProperties(
         Vector3 scale,
@@ -148,7 +161,7 @@ public struct DungeonTileMapProperties : IUniformFormat
         Rotation = new Vector4(rotation, 1);
         Origin = new Vector4(origin, 1);
         HorizontalSpacing = new Vector4(horizontalSpacing, 1);
-        VerticalSpacing = new Vector4(verticalSpacing, 1);
+        VerticalSpacing = new Vector4(verticalSpacing, 0); // W = lowest brightness
         Width = width;
         AmbientLightLevel = ambientLightLevel;
         FogColor = fogColor;
@@ -161,6 +174,7 @@ public partial struct DungeonTile : IVertexFormat, IEquatable<DungeonTile>
     [Vertex("Textures")] public uint Textures { get; set; }
     [Vertex("WallSize")] public Vector2 WallSize { get; set; }
     [Vertex("Flags", EnumPrefix = "TF")] public DungeonTileFlags Flags { get; set; }
+    [Vertex("Index")] public uint Index { get; set; } // Place on the map: Y * width + X
 
     public byte Floor // 0 = No floor
     {
@@ -209,5 +223,7 @@ partial struct EtmIntermediate : IVertexFormat
     [Vertex("Textures", Flat = true)] public uint Textures;
     [Vertex("Flags", EnumPrefix = "TF", Flat = true)] public DungeonTileFlags Flags;
     [Vertex("ViewDepth")] public float ViewDepth; // #39: view-space distance for distance fog
+    [Vertex("Local")] public Vector3 Local; // Position inside of the tile, -0.5 to 0.5
+    [Vertex("Relative")] public Vector3 Relative; // Position relative to the camera, in world units
 #pragma warning restore 649
 }

@@ -46,7 +46,7 @@ public class GroupingFrame : ButtonFrame
 
     public static ButtonColorScheme FrameThemeBackgroundless(ButtonState state)
     {
-        var c = new ButtonColorScheme { Alpha = 0.5f, Corners = CommonColor.Grey8 };
+        var c = new ButtonColorScheme { Alpha = 0.3f, Corners = CommonColor.Grey8 };
         switch (state)
         {
             case ButtonState.Normal:

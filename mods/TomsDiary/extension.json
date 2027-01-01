@@ -1,0 +1,12 @@
+{
+  "Title": "Tom's diary",
+  "Description": "Tom writes down what happened and what he thinks. Key J",
+  "Author": "Made for this version, change it as you like",
+  "IsDiary": true,
+  "Options": [
+    { "Id": "Language", "Name": "Language", "Default": "Like the game", "Values": [ "Like the game", "@languages" ] },
+    { "Id": "Thoughts", "Name": "Tom thinks about what to do next" },
+    { "Id": "Sketches", "Name": "Tom draws his way" },
+    { "Id": "Message", "Name": "Message when he has written something" }
+  ]
+}

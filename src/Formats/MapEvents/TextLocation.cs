@@ -3,6 +3,7 @@
 public enum TextLocation : byte
 {
     NoPortrait = 0,
+    NoPortrait2 = 1, // A normal window as well (MAIN.EXE 0x3a5c6), used by a few maps
     PortraitLeft = 2,
     PortraitLeft2 = 3,
     Conversation = 4,

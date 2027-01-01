@@ -16,6 +16,8 @@
 #define TF_BLUE_TINT 0x40U
 #define TF_TRANSPARENT 0x80U
 #define TF_NO_TEXTURE 0x100U
+#define TF_WATER 0x200U
+#define TF_MASKED 0x400U
 
 // EngineFlags
 #define EF_SHOW_BOUNDING_BOXES 0x1U
@@ -60,6 +62,14 @@ layout(set = 2, binding = 0) uniform Properties {
     float uYScale;
     vec4 uFog;
     vec4 uShade;
+    vec4 uFigure0;
+    vec4 uFigure1;
+    vec4 uFigure2;
+    vec4 uFigure3;
+    vec4 uFigure4;
+    vec4 uFigure5;
+    vec4 uFigure6;
+    vec4 uFigure7;
 };
 layout(set = 2, binding = 1) uniform texture2DArray DayFloors; //!
 layout(set = 2, binding = 2) uniform texture2DArray DayWalls; //!
@@ -72,6 +82,8 @@ layout(location = 0) in vec2 iTexCoords;
 layout(location = 1) in flat uint iTextures;
 layout(location = 2) in flat uint iFlags;
 layout(location = 3) in float iViewDepth;
+layout(location = 4) in vec3 iLocal;
+layout(location = 5) in vec3 iRelative;
 
 // UAlbion.Core.Veldrid.SimpleFramebuffer
 layout(location = 0) out vec4 oColor;

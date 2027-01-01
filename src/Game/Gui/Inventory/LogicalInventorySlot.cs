@@ -20,6 +20,10 @@ public class LogicalInventorySlot : UiElement
     readonly MerchantId _activeMerchant;
     int _version = 1;
 
+    // The slot under the mouse. When the mouse moves straight from one slot to the next, the new slot is told
+    // about it before the old one, so the old one must not take the name and the golden cursor away again.
+    static LogicalInventorySlot _hoveredSlot;
+
     public LogicalInventorySlot(InventorySlotId id, MerchantId activeMerchant = default)
     {
         _activeMerchant = activeMerchant;
@@ -55,7 +59,8 @@ public class LogicalInventorySlot : UiElement
                 var slotInfo = Slot;
                 return slotInfo == null || slotInfo.Amount < 2
                     ? []
-                    : new[] { new TextBlock(slotInfo.Amount.ToString()) { Alignment = TextAlignment.Right } }; // todo: i18n: Will need to be changed if we support a language that doesn't use Hindu-Arabic numerals.
+                    : new[] { new TextBlock(slotInfo.Amount == ItemSlot.Unlimited ? "**" : slotInfo.Amount.ToString()) { // MAIN.EXE 0x7a919
+                        Alignment = TextAlignment.Right } }; // todo: i18n: Will need to be changed if we support a language that doesn't use Hindu-Arabic numerals.
             }, _ => _version);
         }
 
@@ -94,7 +99,24 @@ public class LogicalInventorySlot : UiElement
     IInventory Inventory => Resolve<IGameState>().GetInventory(_id.Id);
     IReadOnlyItemSlot Slot => Inventory?.GetSlot(_id.Slot);
 
+    // When the inventory is closed while the mouse is still over an item then there is no blur event, and the golden
+    // cursor and the name of the item would stay on the next screen.
+    protected override void Unsubscribed()
+    {
+        Blur();
+        base.Unsubscribed();
+    }
+
     void Blur()
+    {
+        if (_hoveredSlot != this)
+            return;
+
+        _hoveredSlot = null;
+        ClearHover();
+    }
+
+    void ClearHover()
     {
         var inventoryManager = Resolve<IInventoryManager>();
         var hand = inventoryManager.ItemInHand;
@@ -104,6 +126,9 @@ public class LogicalInventorySlot : UiElement
 
     void Hover()
     {
+        _hoveredSlot = this;
+        ClearHover(); // Whatever the previous slot was showing
+
         var inventoryManager = Resolve<IInventoryManager>();
         var inventory = Resolve<IGameState>().GetInventory(_id.Id);
         var tf = Resolve<ITextFormatter>();
@@ -114,17 +139,23 @@ public class LogicalInventorySlot : UiElement
         {
             var item = Assets.LoadItem(slotInfo.Item);
             itemName = Assets.LoadStringSafe(item.Name);
+            if (ReadVar(V.Game.Ui.ItemDetails))
+                itemName += GetDetails(item);
 
             // Price hover (B5): a merchant ware shows its buy price; a sellable backpack item
-            // while a shop is open shows its sell price. Both use the per-shop percent; Albion
-            // has no buy/sell spread. Price is in gold-tenths → "N.M".
+            // while a shop is open shows its sell price.
             bool merchantWare = _id.Id.Type == InventoryType.Merchant;
             bool sellable = !_activeMerchant.IsNone && _id.Id.Type == InventoryType.Player
                             && (item.Flags & ItemFlags.PlotItem) == 0;
             if (merchantWare || sellable)
             {
-                int price = MerchantPricing.Price(item.Value, inventoryManager.ActiveMerchantPercent);
-                Raise(new HoverTextEvent(new LiteralText($"{itemName} ({price / 10}.{price % 10})")));
+                int price = merchantWare
+                    ? MerchantPricing.Price(item.Value, inventoryManager.ActiveMerchantPercent)
+                    : MerchantPricing.SellPrice(item.Value, inventoryManager.ActiveMerchantPercent);
+                var priceText = merchantWare && Resolve<IParty>().TotalGold < price
+                    ? Base.SystemText.Item_X_NGold // The one in the warning colour
+                    : Base.SystemText.Item_X_NGold2;
+                Raise(new HoverTextEvent(tf.Format(priceText, itemName, price / 10, price % 10)));
                 Raise(new SetCursorEvent(Base.CoreGfx.CursorSelected));
                 _visual.Hoverable = true;
                 return;
@@ -196,6 +227,20 @@ public class LogicalInventorySlot : UiElement
         }
     }
 
+    // E.g. " (dmg 5, 1.2 kg, 4.0 gold)"
+    static string GetDetails(ItemData item)
+    {
+        var parts = new List<string>();
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        if (item.Damage > 0) parts.Add($"dmg {item.Damage}");
+        if (item.Protection > 0) parts.Add($"prot {item.Protection}");
+        if (item.LpMaxBonus > 0) parts.Add($"LP +{item.LpMaxBonus}");
+        if (item.SpMaxBonus > 0) parts.Add($"SP +{item.SpMaxBonus}");
+        if (item.Weight > 0) parts.Add((item.Weight / 1000f).ToString("0.0", culture) + " kg");
+        if (item.Value > 0) parts.Add((item.Value / 10f).ToString("0.0", culture) + " gold");
+        return parts.Count > 0 ? $" ({string.Join(", ", parts)})" : "";
+    }
+
     void OnRightClick()
     {
         var inventory = Resolve<IGameState>().GetInventory(_id.Id);
@@ -234,27 +279,43 @@ public class LogicalInventorySlot : UiElement
 
         if (_id.Id.Type == InventoryType.Merchant)
         {
+            var inventoryManager = Resolve<IInventoryManager>();
+            var buyer = Resolve<IGameState>().CurrentInventory;
+            int price = MerchantPricing.Price(item.Value, inventoryManager.ActiveMerchantPercent);
+            TextId? problem = null; // MAIN.EXE 0x682a0
+            if (Resolve<IParty>().TotalGold < price)
+                problem = Base.SystemText.Shop_ThisIsTooExpensive;
+            else if (buyer != null && inventoryManager.GetSpaceFor(new InventoryId(buyer.Id), item.Id) < 1)
+                problem = Base.SystemText.Shop_XHasNoSpaceLeft;
+
             options.Add(new ContextMenuOption(
-                S(Base.SystemText.InvPopup_Sell, isPlotItem),
-                isPlotItem 
-                    ? new HoverTextEvent(
-                        tf.Format(
-                            Base.SystemText.InvMsg_ThisIsAVitalItem))
+                S(Base.SystemText.Shop_Buy, problem != null),
+                problem != null
+                    ? new DescriptionTextEvent(tf.Format(problem.Value))
                     : new InventorySellEvent(_id.Id, _id.Slot),
                 ContextMenuGroup.Actions,
-                isPlotItem));
+                problem != null));
         }
         else if (!_activeMerchant.IsNone && _id.Id.Type == InventoryType.Player)
         {
             // Backpack item while a merchant screen is open: offer "Sell" (B5). Plot items
             // are vital and can't be sold (shown yellow, fires the warning instead).
+            var inventoryManager = Resolve<IInventoryManager>();
+            TextId? problem = null; // MAIN.EXE 0x2b6d9
+            if (isPlotItem)
+                problem = Base.SystemText.InvMsg_ThisIsAVitalItem;
+            else if (inventoryManager.GetSpaceFor((InventoryId)_activeMerchant, item.Id) < 1)
+                problem = Base.SystemText.Shop_TheMerchantHasNoStorageRoomLeft;
+            else if (MerchantPricing.SellPrice(item.Value, inventoryManager.ActiveMerchantPercent) <= 1)
+                problem = Base.SystemText.Shop_ThisIsAUselessItem;
+
             options.Add(new ContextMenuOption(
-                S(Base.SystemText.InvPopup_Sell, isPlotItem),
-                isPlotItem
-                    ? new HoverTextEvent(tf.Format(Base.SystemText.InvMsg_ThisIsAVitalItem))
+                S(Base.SystemText.InvPopup_Sell, problem != null),
+                problem != null
+                    ? new DescriptionTextEvent(tf.Format(problem.Value))
                     : new InventorySellToMerchantEvent((InventoryId)_activeMerchant, _id.Id, _id.Slot),
                 ContextMenuGroup.Actions,
-                isPlotItem));
+                problem != null));
         }
         else
         {
@@ -262,7 +323,7 @@ public class LogicalInventorySlot : UiElement
                 new ContextMenuOption(
                     S(Base.SystemText.InvPopup_Drop, isPlotItem),
                     isPlotItem
-                        ? new HoverTextEvent(
+                        ? new DescriptionTextEvent(
                             tf.Format(
                                 Base.SystemText.InvMsg_ThisIsAVitalItem))
                         : new InventoryDiscardEvent(itemPosition.X, itemPosition.Y, _id.Id, _id.Slot),
@@ -314,26 +375,43 @@ public class LogicalInventorySlot : UiElement
 
         if (item.TypeId == ItemType.HeadsUpDisplayItem && _id.Id.Type == InventoryType.Player)
         {
+            bool isActive = ((TryResolve<IGameState>()?.ActiveItems ?? 0) & GetActiveItem(item.Id)) != 0; // MAIN.EXE 0x2b57d
             options.Add(new ContextMenuOption(
-                S(Base.SystemText.InvPopup_Activate),
-                new ActivateItemEvent(_id),
+                S(Base.SystemText.InvPopup_Activate, isActive),
+                isActive
+                    ? new DescriptionTextEvent(tf.Format(Base.SystemText.InvMsg_ThisItemIsAlreadyActivated))
+                    : new ActivateItemEvent(_id),
                 ContextMenuGroup.Actions));
         }
 
         // Gate on the SLOT's remaining charges (per-instance state), not the asset template's.
         // Stackable spell-items track uses in Amount (Charges stays 0), so honour either.
         bool hasSpellUses = (item.Flags & ItemFlags.Stackable) != 0 ? slotInfo.Amount > 0 : slotInfo.Charges > 0;
-        if (!item.Spell.IsNone && hasSpellUses && _id.Id.Type == InventoryType.Player)
+        if (!item.Spell.IsNone && _id.Id.Type == InventoryType.Player)
         {
+            var spell = Assets.LoadSpell(item.Spell);
+            Base.SystemText? problem = // MAIN.EXE 0x2b6a5
+                !hasSpellUses ? Base.SystemText.InvMsg_HasNoChargesLeft
+                : spell != null && UAlbion.Game.Combat.SpellTargeting.IsOffensive(spell.Targets) ? Base.SystemText.InvMsg_WrongSpellArea
+                : null;
+
             options.Add(new ContextMenuOption(
-                S(Base.SystemText.InvPopup_ActivateSpell),
-                new ActivateItemSpellEvent(_id),
+                S(Base.SystemText.InvPopup_ActivateSpell, problem != null),
+                problem != null
+                    ? new DescriptionTextEvent(tf.Format(problem.Value))
+                    : new ActivateItemSpellEvent(_id),
                 ContextMenuGroup.Actions));
         }
 
         var uiPosition = window.PixelToUi(cursorManager.Position);
         Raise(new ContextMenuEvent(uiPosition, heading, options));
     }
+
+    static UAlbion.Formats.Assets.Save.ActiveItems GetActiveItem(ItemId id) =>
+        id == Base.Item.Clock ? UAlbion.Formats.Assets.Save.ActiveItems.Clock
+        : id == Base.Item.Compass ? UAlbion.Formats.Assets.Save.ActiveItems.Compass
+        : id == Base.Item.MonsterEye ? UAlbion.Formats.Assets.Save.ActiveItems.MonsterEye
+        : 0;
 
     void OnRightClickSpecial(IReadOnlyItemSlot slotInfo)
     {

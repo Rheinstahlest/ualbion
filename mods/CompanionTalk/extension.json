@@ -1,0 +1,15 @@
+{
+  // An example for people who want to write a mod, see docs/MODDING.md
+  "Title": "Companions talk",
+  "Description": "Rainer, Drirr and Sira say something on the way now and then",
+  "Author": "Example",
+  "Options": [
+    { "Id": "Night", "Name": "Also at night" }
+  ],
+  "Rules": [
+    { "On": "map", "If": "M:Jirinaar & P:Rainer", "Once": 1001, "Do": [ "say Rainer: City" ] },
+    { "On": "map", "If": "M:OldFormerBuilding & P:Drirr", "Once": 1002, "Do": [ "say Drirr: Ruins", "say Tom: RuinsTom" ] },
+    { "On": "map", "If": "M:GratogelNorth & P:Sira", "Once": 1003, "Do": [ "say Sira: Island" ] },
+    { "On": "hour", "If": "O:Night=On & H:22-4 & P:Drirr", "Once": 1004, "Do": [ "say Drirr: Night", "modify_gold AddAmount 30" ] }
+  ]
+}

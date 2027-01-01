@@ -36,7 +36,7 @@ public class NpcBodyCollider3D(
         foreach (var npc in _npcs.Values)
         {
             var state = npc?.State;
-            if (state == null || state.Id.IsNone)
+            if (state == null || state.Id.IsNone || !npc.IsActive)
                 continue;
 
             var pos = npc.Position; // continuous glide position, tile units
@@ -63,7 +63,7 @@ public class NpcBodyCollider3D(
                 // positions are world units from the TILE ORIGIN, and the NPC's continuous
                 // position is its tile coordinate — so the box centre just glides with it.
                 float cx = pos.X * ts + sub.X;
-                float cz = pos.Y * ts + sub.Z;
+                float cz = pos.Y * ts + _labyrinth.GetSouthOffset(sub);
                 if (MathF.Abs(posX * ts - cx) < half && MathF.Abs(posZ * ts - cz) < half)
                     return true;
             }

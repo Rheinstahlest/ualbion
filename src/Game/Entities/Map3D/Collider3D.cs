@@ -95,7 +95,7 @@ public class Collider3D(LogicalMap3D logicalMap) : Component, IMovementCollider
 
             float half = info.MapWidth / 2f;
             if (half <= 0) continue;
-            if (MathF.Abs(subX - sub.X) < half && MathF.Abs(subZ - sub.Z) < half)
+            if (MathF.Abs(subX - sub.X) < half && MathF.Abs(subZ - _logicalMap.Labyrinth.GetSouthOffset(sub)) < half)
                 return true;
         }
 

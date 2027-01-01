@@ -35,14 +35,14 @@ public sealed class VisualInventorySlot : UiElement
         {
             _size = slotId.Slot.IsBodyPart() ?
                 new Vector2(18, 18) : //16x16 surrounded by 1px borders
-                new Vector2(16, 20);
+                new Vector2(17, 21);
 
             _sprite = new UiSpriteElement(SpriteId.None);
             _button = AttachChild(new Button(new FixedPositionStacker()
                     .Add(
                         new LayerStacker(_sprite, _overlay),
                         1, 1, 16, 16) //16x16 surrounded by 1px borders
-                    .Add(text, 0, 20 - 9, 16, 9))
+                    .Add(text, 0, slotId.Slot.IsBodyPart() ? 20 - 9 : 21 - 9, 16, 9))
                 {
                     Padding = -1,
                     Margin = 0,

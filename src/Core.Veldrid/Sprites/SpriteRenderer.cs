@@ -44,6 +44,7 @@ public sealed class SpriteRenderer : Component, IRenderer, IDisposable
                 DepthWriteEnabled = true,
                 DepthComparison = ComparisonKind.Always
             }, outputFormat);
+        _noCullPipeline.AlphaBlend = OverlayBlend.State;
         AttachChild(_vertexBuffer);
         AttachChild(_indexBuffer);
         AttachChild(_pipeline);

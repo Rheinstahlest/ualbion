@@ -33,8 +33,8 @@ public class Slider : UiElement
         _min = min;
         _max = max;
 
-        _decrement = new Button("<") { Typematic = true }.OnClick(Decrement);
-        _increment = new Button(">") { Typematic = true }.OnClick(Increment);
+        _decrement = new Button("<") { Typematic = true, DoubleFrame = true }.OnClick(Decrement);
+        _increment = new Button(">") { Typematic = true, DoubleFrame = true }.OnClick(Increment);
 
         var track = new SliderTrack(getter, x => _setter(Math.Clamp(x, _min, _max)), min, max, format);
 
